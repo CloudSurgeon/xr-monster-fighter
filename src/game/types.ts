@@ -1,11 +1,21 @@
+import type { MonsterKey } from './roster';
+
 export const ARENA_RADIUS = 0.60;
 export const ARENA_DEFAULT_DISTANCE = 1.50;
 export const ARENA_DEFAULT_HEIGHT = 0.85;
+export const ARENA_MIN_SCALE = 0.70;
+export const ARENA_MAX_SCALE = 2.50;
 export const GAMEPAD_DEADZONE = 0.15;
 export const ROUND_DURATION = 60;
 export const ROUNDS_TO_WIN = 2;
 export const PARRY_WINDOW = 0.22;
 export const PARRY_COOLDOWN = 0.30;
+
+export const OVERDRIVE_HP_THRESHOLD = 0.25;
+export const OVERDRIVE_DAMAGE_MULT = 1.15;
+export const OVERDRIVE_SPECIAL_MULT = 1.25;
+export const WALL_SPLAT_VELOCITY = 0.92;
+export const WALL_SPLAT_STUN = 0.62;
 
 export const FIGHTER_RADIUS = 0.115;
 export const FIGHTER_MOVE_SPEED = 0.72;
@@ -26,6 +36,12 @@ export const INPUT_BUFFER_TIME = 0.14;
 
 export type FighterId = 'player' | 'ai';
 
+export type GameMode = 'duel' | 'arcade' | 'training';
+
+export type TrainingDummyBehavior = 'heavy_telegraphs' | 'sparring' | 'passive';
+
+export type ParryTimingKind = 'perfect' | 'early' | 'late';
+
 export type FighterActionState =
   | 'idle'
   | 'move'
@@ -37,6 +53,7 @@ export type FighterActionState =
   | 'hitstun'
   | 'guard_broken'
   | 'staggered'
+  | 'wall_splat'
   | 'ko'
   | 'victory';
 
@@ -146,8 +163,8 @@ export const ATTACK_SPECS: Record<AttackKind, AttackSpec> = {
     staminaCost: 0,
     specialCost: MAX_SPECIAL,
     windup: 0.24,
-    active: 0.22,
-    recovery: 0.42,
+    active: 0.48,
+    recovery: 0.36,
     damage: 32,
     chipDamage: 14,
     range: 0.62,
@@ -161,6 +178,31 @@ export const ATTACK_SPECS: Record<AttackKind, AttackSpec> = {
     hitstunDuration: 0.52,
   },
 };
+
+export interface FloorDangerZone {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  progress: number;
+  colorHex: number;
+  angle: number;
+  coneCos: number;
+  isGeyser: boolean;
+}
+
+export interface SpecialHazard {
+  id: number;
+  owner: FighterId;
+  x: number;
+  z: number;
+  radius: number;
+  timer: number;
+  windup: number;
+  erupted: boolean;
+  damage: number;
+  knockback: number;
+}
 
 export interface FighterInput {
   moveX: number;
@@ -225,6 +267,13 @@ export type CombatEvent =
       z: number;
     }
   | {
+      type: 'parry_timing';
+      fighter: FighterId;
+      timing: ParryTimingKind;
+      x: number;
+      z: number;
+    }
+  | {
       type: 'guard_break';
       attacker: FighterId;
       defender: FighterId;
@@ -241,13 +290,43 @@ export type CombatEvent =
   | {
       type: 'special_unleash';
       attacker: FighterId;
+      monsterKey: MonsterKey;
       x: number;
       z: number;
+    }
+  | {
+      type: 'special_strike';
+      attacker: FighterId;
+      monsterKey: MonsterKey;
+      step: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'hazard_erupt';
+      owner: FighterId;
+      x: number;
+      z: number;
+      radius: number;
     }
   | {
       type: 'wall_bounce';
       fighter: FighterId;
       angle: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'wall_splat';
+      attacker: FighterId;
+      defender: FighterId;
+      angle: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'overdrive';
+      fighter: FighterId;
       x: number;
       z: number;
     }
@@ -263,4 +342,11 @@ export interface RoundBannerState {
   text: string;
   color: string;
   timer: number;
+}
+
+export interface DojoStats {
+  parryStreak: number;
+  maxCombo: number;
+  lastTiming: ParryTimingKind | null;
+  dummyBehavior: TrainingDummyBehavior;
 }

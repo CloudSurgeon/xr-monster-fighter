@@ -19,29 +19,45 @@ interface ShockwaveEntry {
   endScale: number;
 }
 
+interface PillarEntry {
+  group: THREE.Group;
+  outerMat: THREE.MeshBasicMaterial;
+  coreMat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  baseRadius: number;
+}
+
 interface CalloutEntry {
   sprite: THREE.Sprite;
   mat: THREE.SpriteMaterial;
   life: number;
   maxLife: number;
+  vx: number;
   vy: number;
+  baseW: number;
+  baseH: number;
 }
+
+export type DamageNumberStyle = 'normal' | 'heavy' | 'enemy' | 'heal';
 
 export class VfxSystem {
   public readonly group = new THREE.Group();
   private readonly sparks: SparkEntry[] = [];
   private readonly shockwaves: ShockwaveEntry[] = [];
+  private readonly pillars: PillarEntry[] = [];
   private readonly callouts: CalloutEntry[] = [];
   private readonly calloutTextures = new Map<string, THREE.CanvasTexture>();
 
   private sparkCursor = 0;
   private shockwaveCursor = 0;
+  private pillarCursor = 0;
   private calloutCursor = 0;
 
   constructor() {
     // 1. Pooled emissive spark shards
     const sparkGeo = new THREE.BoxGeometry(0.012, 0.012, 0.044);
-    for (let i = 0; i < 64; i += 1) {
+    for (let i = 0; i < 84; i += 1) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -58,7 +74,7 @@ export class VfxSystem {
     // 2. Pooled expanding holographic shockwave rings
     const ringGeo = new THREE.RingGeometry(0.11, 0.145, 42);
     ringGeo.rotateX(-Math.PI / 2);
-    for (let i = 0; i < 14; i += 1) {
+    for (let i = 0; i < 16; i += 1) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -80,8 +96,44 @@ export class VfxSystem {
       });
     }
 
-    // 3. Pooled floating 3D holographic callout sprites
-    for (let i = 0; i < 6; i += 1) {
+    // 3. Pooled vertical energy eruption pillars (Magma geysers, Prism nova, Overdrive)
+    const outerGeo = new THREE.CylinderGeometry(0.75, 1.0, 0.52, 16, 1, true);
+    outerGeo.translate(0, 0.26, 0);
+    const coreGeo = new THREE.CylinderGeometry(0.28, 0.48, 0.62, 12, 1, true);
+    coreGeo.translate(0, 0.31, 0);
+    for (let i = 0; i < 8; i += 1) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0xff6a24,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      group.add(new THREE.Mesh(outerGeo, outerMat), new THREE.Mesh(coreGeo, coreMat));
+      this.group.add(group);
+      this.pillars.push({
+        group,
+        outerMat,
+        coreMat,
+        life: 0,
+        maxLife: 0.45,
+        baseRadius: 0.14,
+      });
+    }
+
+    // 4. Pooled floating 3D holographic callout & damage number sprites
+    for (let i = 0; i < 16; i += 1) {
       const mat = new THREE.SpriteMaterial({
         transparent: true,
         opacity: 0,
@@ -91,7 +143,16 @@ export class VfxSystem {
       const sprite = new THREE.Sprite(mat);
       sprite.visible = false;
       this.group.add(sprite);
-      this.callouts.push({ sprite, mat, life: 0, maxLife: 0.9, vy: 0.18 });
+      this.callouts.push({
+        sprite,
+        mat,
+        life: 0,
+        maxLife: 0.9,
+        vx: 0,
+        vy: 0.18,
+        baseW: 0.46,
+        baseH: 0.115,
+      });
     }
   }
 
@@ -125,6 +186,24 @@ export class VfxSystem {
     }
   }
 
+  public spawnBattleDamageSpark(x: number, y: number, z: number, colorHex: number): void {
+    const spark = this.sparks[this.sparkCursor];
+    this.sparkCursor = (this.sparkCursor + 1) % this.sparks.length;
+
+    const theta = Math.random() * Math.PI * 2;
+    spark.vx = Math.cos(theta) * 0.18;
+    spark.vy = 0.55 + Math.random() * 0.45;
+    spark.vz = Math.sin(theta) * 0.18;
+    spark.maxLife = 0.42;
+    spark.life = spark.maxLife;
+
+    spark.mat.color.setHex(colorHex);
+    spark.mat.opacity = 0.88;
+    spark.mesh.position.set(x + (Math.random() - 0.5) * 0.1, y, z + (Math.random() - 0.5) * 0.1);
+    spark.mesh.scale.set(0.55, 0.55, 0.9);
+    spark.mesh.visible = true;
+  }
+
   public spawnShockwave(
     x: number,
     y: number,
@@ -150,6 +229,28 @@ export class VfxSystem {
     sw.mesh.visible = true;
   }
 
+  public spawnEnergyPillar(
+    x: number,
+    z: number,
+    colorHex: number,
+    radius: number = 0.14,
+    duration: number = 0.46,
+  ): void {
+    const pillar = this.pillars[this.pillarCursor];
+    this.pillarCursor = (this.pillarCursor + 1) % this.pillars.length;
+
+    pillar.baseRadius = radius;
+    pillar.maxLife = duration;
+    pillar.life = duration;
+    pillar.outerMat.color.setHex(colorHex);
+    pillar.outerMat.opacity = 0.88;
+    pillar.coreMat.color.setHex(0xffffff);
+    pillar.coreMat.opacity = 0.92;
+    pillar.group.position.set(x, 0.01, z);
+    pillar.group.scale.set(radius, 0.15, radius);
+    pillar.group.visible = true;
+  }
+
   public spawnCallout(
     text: string,
     x: number,
@@ -158,10 +259,10 @@ export class VfxSystem {
     colorCss: string = '#ffffff',
     duration: number = 0.95,
   ): void {
-    const key = `${text}|${colorCss}`;
+    const key = `C|${text}|${colorCss}`;
     let tex = this.calloutTextures.get(key);
     if (!tex) {
-      tex = this.createCalloutTexture(text, colorCss);
+      tex = this.createTextTexture(text, colorCss, 512, 128, 50);
       this.calloutTextures.set(key, tex);
     }
 
@@ -172,21 +273,72 @@ export class VfxSystem {
     entry.mat.needsUpdate = true;
     entry.mat.opacity = 1;
     entry.sprite.position.set(x, y, z);
-    entry.sprite.scale.set(0.46, 0.115, 1);
+    entry.baseW = 0.46;
+    entry.baseH = 0.115;
+    entry.sprite.scale.set(entry.baseW, entry.baseH, 1);
     entry.maxLife = duration;
     entry.life = duration;
+    entry.vx = 0;
     entry.vy = 0.16;
     entry.sprite.visible = true;
   }
 
-  private createCalloutTexture(text: string, colorCss: string): THREE.CanvasTexture {
+  public spawnDamageNumber(
+    amount: number,
+    x: number,
+    y: number,
+    z: number,
+    style: DamageNumberStyle = 'normal',
+  ): void {
+    const prefix = style === 'heal' ? '+' : '';
+    const text = `${prefix}${Math.round(amount)}`;
+    const colorCss =
+      style === 'heavy'
+        ? '#ffe44d'
+        : style === 'enemy'
+          ? '#ff5f73'
+          : style === 'heal'
+            ? '#4dffb2'
+            : '#8ffaff';
+    const key = `N|${text}|${colorCss}`;
+    let tex = this.calloutTextures.get(key);
+    if (!tex) {
+      tex = this.createTextTexture(text, colorCss, 256, 128, style === 'heavy' ? 76 : 64);
+      this.calloutTextures.set(key, tex);
+    }
+
+    const entry = this.callouts[this.calloutCursor];
+    this.calloutCursor = (this.calloutCursor + 1) % this.callouts.length;
+
+    entry.mat.map = tex;
+    entry.mat.needsUpdate = true;
+    entry.mat.opacity = 1;
+    const jitter = (Math.random() - 0.5) * 0.08;
+    entry.sprite.position.set(x + jitter, y + 0.12, z);
+    entry.baseW = style === 'heavy' ? 0.24 : 0.19;
+    entry.baseH = style === 'heavy' ? 0.12 : 0.095;
+    entry.sprite.scale.set(entry.baseW, entry.baseH, 1);
+    entry.maxLife = 0.68;
+    entry.life = entry.maxLife;
+    entry.vx = jitter * 1.4;
+    entry.vy = 0.28;
+    entry.sprite.visible = true;
+  }
+
+  private createTextTexture(
+    text: string,
+    colorCss: string,
+    width: number,
+    height: number,
+    fontSize: number,
+  ): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 128;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.font = '800 50px "Orbitron", "Rajdhani", "Segoe UI", sans-serif';
+      ctx.clearRect(0, 0, width, height);
+      ctx.font = `900 ${fontSize}px "Orbitron", "Rajdhani", "Segoe UI", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -194,10 +346,10 @@ export class VfxSystem {
       ctx.shadowBlur = 22;
       ctx.lineWidth = 8;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-      ctx.strokeText(text, canvas.width / 2, canvas.height / 2);
+      ctx.strokeText(text, width / 2, height / 2);
 
       ctx.fillStyle = colorCss;
-      ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+      ctx.fillText(text, width / 2, height / 2);
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -205,7 +357,6 @@ export class VfxSystem {
   }
 
   public update(dt: number): void {
-    // Update sparks
     for (const s of this.sparks) {
       if (s.life <= 0) continue;
       s.life -= dt;
@@ -230,7 +381,6 @@ export class VfxSystem {
       s.mesh.scale.set(0.6 + t * 0.5, 0.6 + t * 0.5, 0.9 + t * 1.4);
     }
 
-    // Update shockwaves
     for (const sw of this.shockwaves) {
       if (sw.life <= 0) continue;
       sw.life -= dt;
@@ -244,7 +394,22 @@ export class VfxSystem {
       sw.mat.opacity = (1 - p) * 0.92;
     }
 
-    // Update callouts
+    for (const p of this.pillars) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.group.visible = false;
+        continue;
+      }
+      const progress = 1 - p.life / p.maxLife;
+      const heightScale = progress < 0.2 ? 0.35 + (progress / 0.2) * 1.15 : 1.5 * (1 - progress * 0.35);
+      const widthScale = p.baseRadius * (progress < 0.25 ? 0.8 + progress * 1.5 : 1.15 - progress * 0.45);
+      p.group.scale.set(Math.max(0.02, widthScale), Math.max(0.05, heightScale), Math.max(0.02, widthScale));
+      const fade = Math.max(0, 1 - progress);
+      p.outerMat.opacity = fade * 0.82;
+      p.coreMat.opacity = fade * fade * 0.95;
+    }
+
     for (const c of this.callouts) {
       if (c.life <= 0) continue;
       c.life -= dt;
@@ -252,11 +417,12 @@ export class VfxSystem {
         c.sprite.visible = false;
         continue;
       }
+      c.sprite.position.x += c.vx * dt;
       c.sprite.position.y += c.vy * dt;
       const t = c.life / c.maxLife;
       c.mat.opacity = t > 0.72 ? (1 - t) / 0.28 : t / 0.72;
-      const pop = 1 + Math.max(0, t - 0.8) * 0.85;
-      c.sprite.scale.set(0.46 * pop, 0.115 * pop, 1);
+      const pop = 1 + Math.max(0, t - 0.8) * 0.95;
+      c.sprite.scale.set(c.baseW * pop, c.baseH * pop, 1);
     }
   }
 }

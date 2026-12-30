@@ -14,7 +14,16 @@ export type SoundId =
   | 'special'
   | 'ko'
   | 'roundBell'
-  | 'recenter';
+  | 'recenter'
+  | 'footstepLight'
+  | 'footstepHeavy'
+  | 'wallSplat'
+  | 'overdrive'
+  | 'blinkSlash'
+  | 'magmaErupt'
+  | 'prismNova'
+  | 'scytheVortex'
+  | 'placeLock';
 
 export type AudioSourceSlot = 'player' | 'ai' | 'arena';
 
@@ -63,6 +72,42 @@ export class SpatialAudioEngine {
     return { voices, cursor: 0 };
   }
 
+  public getContext(): AudioContext | null {
+    return this.listener.context ?? null;
+  }
+
+  public reattachEntityAnchors(playerAnchor: THREE.Object3D, aiAnchor: THREE.Object3D): void {
+    for (const voice of this.pools.player.voices) {
+      if (voice.isPlaying) {
+        try {
+          voice.stop();
+        } catch {
+          // Safe cleanup
+        }
+      }
+      playerAnchor.add(voice);
+    }
+    for (const voice of this.pools.ai.voices) {
+      if (voice.isPlaying) {
+        try {
+          voice.stop();
+        } catch {
+          // Safe cleanup
+        }
+      }
+      aiAnchor.add(voice);
+    }
+  }
+
+  public setArenaScale(scale: number): void {
+    const refDist = Math.max(0.55, 0.9 * scale);
+    for (const slot of ['player', 'ai', 'arena'] as const) {
+      for (const voice of this.pools[slot].voices) {
+        voice.setRefDistance(refDist);
+      }
+    }
+  }
+
   public unlock(): void {
     const ctx = this.listener.context;
     if (ctx && ctx.state === 'suspended') {
@@ -106,9 +151,15 @@ export class SpatialAudioEngine {
       }
       voice.setBuffer(buffer);
       voice.setVolume(Math.max(0, Math.min(1, volume)));
-      // Subtle pitch variance keeps repeated punches punchy and organic
-      if (soundId === 'lightHit' || soundId === 'lightSwing' || soundId === 'block') {
-        voice.setPlaybackRate(0.93 + Math.random() * 0.14);
+      if (
+        soundId === 'lightHit' ||
+        soundId === 'lightSwing' ||
+        soundId === 'block' ||
+        soundId === 'footstepLight' ||
+        soundId === 'footstepHeavy' ||
+        soundId === 'blinkSlash'
+      ) {
+        voice.setPlaybackRate(0.92 + Math.random() * 0.16);
       } else {
         voice.setPlaybackRate(1.0);
       }
@@ -305,6 +356,109 @@ export class SpatialAudioEngine {
         const env = Math.sin((t / 0.20) * Math.PI) * Math.exp(-t * 8);
         const f = 620 + t * 2400;
         return Math.sin(2 * Math.PI * f * t) * env * 0.4;
+      }),
+    );
+
+    // Light agile footstep tap
+    this.buffers.set(
+      'footstepLight',
+      makeBuffer(0.08, (i, t) => {
+        const env = Math.exp(-t * 42);
+        return (Math.sin(2 * Math.PI * 240 * t) * 0.45 + noise(i) * 0.55) * env * 0.28;
+      }),
+    );
+
+    // Heavy armored stomp
+    this.buffers.set(
+      'footstepHeavy',
+      makeBuffer(0.14, (i, t) => {
+        const env = Math.exp(-t * 22);
+        const thud = Math.sin(2 * Math.PI * (96 * Math.exp(-t * 14) + 36) * t);
+        return (thud * 0.85 + noise(i) * Math.exp(-t * 38) * 0.35) * env * 0.42;
+      }),
+    );
+
+    // Electric wall-splat barrier impact
+    this.buffers.set(
+      'wallSplat',
+      makeBuffer(0.32, (i, t) => {
+        const env = Math.exp(-t * 9.5);
+        const zap =
+          Math.sin(2 * Math.PI * (420 + Math.sin(t * 95) * 220) * t) * 0.45 +
+          Math.sin(2 * Math.PI * 110 * t) * 0.4 +
+          noise(i) * Math.exp(-t * 18) * 0.5;
+        return zap * env * 0.85;
+      }),
+    );
+
+    // Overdrive comeback power-up chord
+    this.buffers.set(
+      'overdrive',
+      makeBuffer(0.60, (_i, t) => {
+        const p = t / 0.60;
+        const env = Math.sin(Math.min(1, p * 4) * Math.PI * 0.5) * Math.exp(-t * 2.8);
+        const f = 220 + p * 340;
+        const chord =
+          Math.sin(2 * Math.PI * f * t) * 0.4 +
+          Math.sin(2 * Math.PI * f * 1.5 * t) * 0.32 +
+          Math.sin(2 * Math.PI * f * 2.0 * t) * 0.24;
+        return chord * env * 0.72;
+      }),
+    );
+
+    // Volt-Lynx plasma blink slash
+    this.buffers.set(
+      'blinkSlash',
+      makeBuffer(0.18, (i, t) => {
+        const env = Math.exp(-t * 18);
+        const zip = Math.sin(2 * Math.PI * (1280 * Math.exp(-t * 12) + 240) * t) * 0.55;
+        return (zip + noise(i) * Math.exp(-t * 28) * 0.45) * env * 0.72;
+      }),
+    );
+
+    // Magma-Rex geyser eruption
+    this.buffers.set(
+      'magmaErupt',
+      makeBuffer(0.42, (i, t) => {
+        const env = Math.exp(-t * 6.5);
+        const rumble = Math.sin(2 * Math.PI * (110 * Math.exp(-t * 4) + 36) * t) * 0.7;
+        const roar = noise(i) * Math.exp(-t * 8) * 0.6;
+        return Math.tanh((rumble + roar) * 1.4) * env * 0.85;
+      }),
+    );
+
+    // Aegis-Golem prism citadel harmonic nova
+    this.buffers.set(
+      'prismNova',
+      makeBuffer(0.65, (_i, t) => {
+        const env = Math.exp(-t * 4.2);
+        const chime =
+          Math.sin(2 * Math.PI * 523.25 * t) * 0.35 +
+          Math.sin(2 * Math.PI * 659.25 * t) * 0.3 +
+          Math.sin(2 * Math.PI * 783.99 * t) * 0.28 +
+          Math.sin(2 * Math.PI * 1046.5 * t) * 0.22;
+        return chime * env * 0.78;
+      }),
+    );
+
+    // Zephyr-Mantis cyclone vortex whoosh
+    this.buffers.set(
+      'scytheVortex',
+      makeBuffer(0.24, (i, t) => {
+        const env = Math.sin((t / 0.24) * Math.PI);
+        const mod = 0.65 + 0.35 * Math.sin(2 * Math.PI * 26 * t);
+        const wind = noise(i) * 0.55 + Math.sin(2 * Math.PI * (380 + t * 900) * t) * 0.3;
+        return wind * env * mod * 0.65;
+      }),
+    );
+
+    // Tabletop placement lock confirmation chirp
+    this.buffers.set(
+      'placeLock',
+      makeBuffer(0.24, (_i, t) => {
+        const note = t < 0.1 ? 660 : 990;
+        const env = Math.exp(-((t % 0.12) * 26));
+        return Math.sin(2 * Math.PI * note * t) * env * 0.5;
       }),
     );
   }

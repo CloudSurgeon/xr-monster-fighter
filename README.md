@@ -4,16 +4,21 @@ A WebXR (`immersive-ar`) monster fighting game built with **Vite**, **TypeScript
 
 ## Features
 
-- **Optical See-Through Micro-OLED Rendering**: Pure transparent WebGL framebuffer (`alpha: true`, `setClearColor(0x000000, 0)`) with no black meshes, no opaque dark HUD panels, and high-saturation emissive materials + additive glow sprites.
-- **Floating Tabletop Battle Ring**: 1.2 m holographic arena floating 1.5 m ahead at tabletop height (`local-floor`), complete with emitter sub-ring, animated perimeter pylons that flash on wall bounces, and instant recentering.
-- **Two Procedural High-Contrast Monsters**:
-  - **VOLT-LYNX** (Player): agile cyber-beast with pearl-cyan armor, electric-blue ear crests, plasma claws, and articulated tail.
-  - **MAGMA-REX** (AI): heavy armored brute with coral-titanium plating, golden-amber horns, furnace chest vents, and crusher gauntlets.
-- **3-Round Telegraph-and-Punish Combat**:
-  - HP, Stamina, Special Meter (fills on hits & timed parries), 3-hit light combo chain, guard-breaking heavy slams with unmistakable wind-up glow, dash i-frames, hit-stop freeze frames, knockback, and KO slow-motion.
-  - AI scales decision speed, block chance, combo length, punish frequency, and heavy wind-up speed across Rounds 1–3.
-- **Spatial Web Audio**: Synthesized punch, slam, block, parry, guard-break, dash, roar, bell, and KO effects routed through pooled `THREE.PositionalAudio` HRTF nodes on both monsters and the arena.
-- **Back-Edge Floating AR HUD**: Translucent holographic health bars (with damage trail), stamina/special bars, round win diamonds, countdown timer, dynamic combo counter, and status banners anchored cleanly above the back rim of the ring.
+- **Real-World Tabletop Locking (WebXR `hit-test` & `anchors`) + Scale**:
+  - Toggle **Place / Scale** (`P` on keyboard, hold `Select` or press `L3` on controller) to lock the ring onto a real table or floor with a live cyan/emerald reticle, rotate yaw (`Q`/`E` or Right Stick), and resize from **0.8× Mini** diorama up to **2.2× Kaiju** room scale (`0.7×–2.5×`).
+- **4 High-Contrast Fresnel-Shaded Fighters**:
+  - **VOLT-LYNX** (Cyan Cyber-Beast) — *Plasma Blink Barrage* (3-strike blink combo)
+  - **MAGMA-REX** (Crimson Armored Brute) — *Magma Geyser Wave* (3 sequential tracking eruptions)
+  - **AEGIS-GOLEM** (Emerald Crystal Titan) — *Prism Citadel Nova* (`+12 HP` heal + extended parry window)
+  - **ZEPHYR-MANTIS** (Neon-Lime Cyber-Mantis) — *Cyclone Vortex* (3-spin scythe tornado)
+  - Custom lightweight Micro-OLED **Fresnel rim-glow GLSL shaders**, articulated elbow/knee pivots, glowing battle-damage armor cracks below 40% HP, and additive **ribbon weapon trails**.
+- **3 Game Modes & Deep Combat**:
+  - **Quick Duel**, **3-Stage Arcade Ladder**, and **Parry Dojo** (non-lethal dummy with live `PERFECT / EARLY / LATE` parry timing, parry streak, and max combo counter).
+  - **Projected floor danger-zone decals** telegraphing heavy slams, radial specials, and magma geysers.
+  - **Wall-Splat** barrier rebounds (`+10` special meter), **Overdrive** comeback surge at `≤ 25% HP` (`+15%` damage, `+25%` special gain), 3D floating damage numbers, and vertical energy eruption pillars.
+- **Adaptive Synth Music & Spatial Audio**:
+  - Real-time 128 BPM procedural Web Audio soundtrack ramping dynamically across Title/Dojo, Fight, and Round 3/Overdrive/Boss (independent mute via `N`).
+  - Pooled HRTF `THREE.PositionalAudio` SFX anchored to each monster and the arena, including spatialized footsteps, wall-splats, geysers, prism chimes, and vortex whooshes.
 
 ## Local Development & Testing
 
@@ -23,21 +28,12 @@ npm install
 npm run dev
 ```
 
-Vite serves over HTTPS automatically using `@vitejs/plugin-basic-ssl` on port `5173` (bound to all network interfaces via `host: true`).
+Vite serves over HTTPS automatically using `@vitejs/plugin-basic-ssl` on port `5173` (`host: true`).
 
 ### Testing on XREAL AURA (Android XR)
 
-- **Option A — USB-C (`adb reverse`)**:
-  ```bash
-  adb reverse tcp:5173 tcp:5173
-  ```
-  Open `https://localhost:5173` in Chrome on the connected device, accept the local self-signed SSL prompt, and tap **Enter AR**.
-- **Option B — Local Wi-Fi**:
-  Open the `https://<your-lan-ip>:5173` URL printed by Vite in the device's Chrome browser, accept the self-signed certificate warning, and tap **Enter AR**.
-
-### Desktop 3D Fallback
-
-Open the app in any desktop browser and click **Play Desktop 3D**. Drag to orbit and scroll to zoom around the holographic battle ring.
+- **USB-C (`adb reverse`)**: Run `adb reverse tcp:5173 tcp:5173`, open `https://localhost:5173` in Chrome on the device, accept the self-signed certificate prompt, and tap **Enter AR**.
+- **Local Wi-Fi**: Open the `https://<your-lan-ip>:5173` URL printed by Vite in the device browser and tap **Enter AR**.
 
 ## Controls
 
@@ -48,14 +44,15 @@ Open the app in any desktop browser and click **Play Desktop 3D**. Drag to orbit
 | Heavy Attack (Guard Break) | `X` / West | `K` |
 | Dash / Dodge (i-frames) | `B` / East | `Space` |
 | Block / Timed Parry | `L1` / `LB` | `L` |
-| Special Attack (Nova Burst) | `R1` / `RB` or `Y` / North | `U` |
-| Recenter Arena / Restart | `Select` (recenter) · `Start` (tap: recenter, hold: restart) | `R` (recenter) · `Enter` (rematch) |
-| Toggle Audio / Controls | — | `M` (mute) · `?` (controls) |
+| Signature Special | `R1` / `RB` or `Y` / North | `U` |
+| Place / Scale Mode | Hold `Select` or `L3` (Right Stick scales/rotates, `A` locks, `B` cancels) | `P` (`[`/`]` scale, `Q`/`E` rotate, `Enter` locks, `Esc` cancels) |
+| Recenter / Restart | `Select` tap / `Start` (hold to restart) | `R` / `Enter` |
+| Music / SFX / Dummy / Help | — | `N` / `M` / `C` (Dojo) / `?` |
 
 ## Verification Scripts
 
 ```bash
 npx tsc --noEmit   # TypeScript type-check
-npm test           # Vitest combat & input unit tests
+npm test           # Vitest unit tests
 npm run build      # Production build (tsc && vite build)
 ```

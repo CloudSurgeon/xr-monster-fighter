@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import {
   ARENA_DEFAULT_DISTANCE,
   ARENA_DEFAULT_HEIGHT,
+  ARENA_MAX_SCALE,
+  ARENA_MIN_SCALE,
   ARENA_RADIUS,
 } from '../game/types';
+import type { FloorDangerZone } from '../game/types';
 
 function createArenaFloorTexture(): THREE.CanvasTexture {
   const size = 1024;
@@ -139,6 +142,21 @@ interface PylonEntry {
   bladeMat: THREE.MeshBasicMaterial;
   coreMat: THREE.MeshStandardMaterial;
   flash: number;
+  splat: number;
+}
+
+interface DangerZoneDecal {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  fill: THREE.Mesh;
+  fillMat: THREE.MeshBasicMaterial;
+  cone: THREE.Mesh;
+  coneMat: THREE.MeshBasicMaterial;
+}
+
+export function clampArenaScale(scale: number): number {
+  return Math.max(ARENA_MIN_SCALE, Math.min(ARENA_MAX_SCALE, scale));
 }
 
 export class Arena {
@@ -150,8 +168,12 @@ export class Arena {
   private readonly floorDiscMat: THREE.MeshBasicMaterial;
   private readonly mainRailMat: THREE.MeshStandardMaterial;
   private readonly pylons: PylonEntry[] = [];
+  private readonly dangerDecals: DangerZoneDecal[] = [];
   private calibrationTimer = 0;
   private elapsed = 0;
+  private arenaScale = 1.0;
+  private baseYaw = 0;
+  private userYawOffset = 0;
 
   private readonly tmpForward = new THREE.Vector3();
 
@@ -329,7 +351,57 @@ export class Arena {
         bladeMat,
         coreMat,
         flash: 0,
+        splat: 0,
       });
+    }
+
+    // 5b. Pooled Projected Floor Danger-Zone Decals (for heavy slams, specials, and geysers)
+    const dzRingGeo = new THREE.RingGeometry(0.86, 1.0, 36);
+    dzRingGeo.rotateX(-Math.PI / 2);
+    const dzFillGeo = new THREE.CircleGeometry(0.95, 36);
+    dzFillGeo.rotateX(-Math.PI / 2);
+    const dzConeGeo = new THREE.CircleGeometry(1.0, 24, -Math.PI * 0.42, Math.PI * 0.84);
+    dzConeGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 6; i += 1) {
+      const group = new THREE.Group();
+      group.position.y = 0.015;
+      group.visible = false;
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xff3b52,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const ring = new THREE.Mesh(dzRingGeo, ringMat);
+
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: 0xff5a24,
+        transparent: true,
+        opacity: 0.36,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const fill = new THREE.Mesh(dzFillGeo, fillMat);
+      fill.position.y = -0.001;
+
+      const coneMat = new THREE.MeshBasicMaterial({
+        color: 0xff3848,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const cone = new THREE.Mesh(dzConeGeo, coneMat);
+      cone.position.y = -0.001;
+
+      group.add(ring, fill, cone);
+      this.group.add(group);
+      this.dangerDecals.push({ group, ring, ringMat, fill, fillMat, cone, coneMat });
     }
 
     // 6. Calibration pulse ring played on recenter()
@@ -358,6 +430,89 @@ export class Arena {
     this.group.add(crimsonRim);
   }
 
+  public getScale(): number {
+    return this.arenaScale;
+  }
+
+  public setScale(scale: number): number {
+    this.arenaScale = clampArenaScale(scale);
+    this.group.scale.setScalar(this.arenaScale);
+    this.group.updateMatrixWorld(true);
+    return this.arenaScale;
+  }
+
+  public rotateYaw(deltaRad: number): void {
+    this.userYawOffset += deltaRad;
+    this.group.rotation.y = this.baseYaw + this.userYawOffset;
+    this.group.updateMatrixWorld(true);
+  }
+
+  public getUserYawOffset(): number {
+    return this.userYawOffset;
+  }
+
+  public getTotalYaw(): number {
+    return this.baseYaw + this.userYawOffset;
+  }
+
+  public setAnchorPose(worldPos: THREE.Vector3, yawRad?: number): void {
+    this.group.position.copy(worldPos);
+    if (yawRad !== undefined) {
+      this.baseYaw = yawRad;
+      this.userYawOffset = 0;
+      this.group.rotation.y = yawRad;
+    }
+    this.group.updateMatrixWorld(true);
+  }
+
+  public triggerCalibrationPulse(): void {
+    this.calibrationTimer = 0.58;
+    this.calibrationRing.visible = true;
+    this.calibrationRing.scale.setScalar(0.25);
+  }
+
+  public setDangerZones(zones: readonly FloorDangerZone[]): void {
+    for (let i = 0; i < this.dangerDecals.length; i += 1) {
+      const decal = this.dangerDecals[i];
+      const zone = zones[i];
+      if (!zone) {
+        decal.group.visible = false;
+        continue;
+      }
+
+      decal.group.visible = true;
+      decal.group.position.set(zone.x, 0.015, zone.z);
+      decal.group.scale.setScalar(zone.radius);
+      const pulse = 0.72 + Math.sin(this.elapsed * 26) * 0.25;
+      const p = Math.max(0.06, Math.min(1, zone.progress));
+
+      if (zone.isGeyser || zone.coneCos <= -0.5) {
+        decal.ring.visible = true;
+        decal.fill.visible = true;
+        decal.cone.visible = false;
+        decal.ringMat.color.setHex(p > 0.72 ? 0xffffff : zone.colorHex);
+        decal.ringMat.opacity = 0.85 * pulse;
+        decal.fillMat.color.setHex(zone.colorHex);
+        decal.fillMat.opacity = 0.24 + p * 0.42;
+        decal.fill.scale.setScalar(0.1 + p * 0.9);
+      } else {
+        // Directional heavy slam wedge facing attacker's forward angle
+        decal.ring.visible = true;
+        decal.fill.visible = true;
+        decal.cone.visible = true;
+        decal.group.rotation.y = zone.angle - Math.PI * 0.5;
+        decal.ringMat.color.setHex(p > 0.7 ? 0xffffff : zone.colorHex);
+        decal.ringMat.opacity = 0.65 * pulse;
+        decal.fillMat.color.setHex(zone.colorHex);
+        decal.fillMat.opacity = 0.16 + p * 0.26;
+        decal.fill.scale.setScalar(0.12 + p * 0.88);
+        decal.coneMat.color.setHex(p > 0.72 ? 0xffe44d : zone.colorHex);
+        decal.coneMat.opacity = 0.22 + p * 0.34;
+        decal.cone.scale.setScalar(0.35 + p * 0.65);
+      }
+    }
+  }
+
   public recenter(
     viewerWorldPos: THREE.Vector3,
     viewerForward: THREE.Vector3,
@@ -381,12 +536,12 @@ export class Arena {
     );
 
     // Local +Z faces viewer so back-edge HUD at local -Z always squares to the user
-    this.group.rotation.y = Math.atan2(-this.tmpForward.x, -this.tmpForward.z);
+    this.baseYaw = Math.atan2(-this.tmpForward.x, -this.tmpForward.z);
+    this.userYawOffset = 0;
+    this.group.rotation.y = this.baseYaw;
     this.group.updateMatrixWorld(true);
 
-    this.calibrationTimer = 0.58;
-    this.calibrationRing.visible = true;
-    this.calibrationRing.scale.setScalar(0.25);
+    this.triggerCalibrationPulse();
   }
 
   public triggerBoundaryFlash(angle: number): void {
@@ -396,6 +551,17 @@ export class Arena {
       if (diff < 1.15) {
         const strength = 1 - diff / 1.15;
         p.flash = Math.max(p.flash, 0.65 + 0.35 * strength);
+      }
+    }
+  }
+
+  public triggerWallSplatArc(angle: number): void {
+    for (const p of this.pylons) {
+      let diff = Math.abs(angle - p.angle);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      if (diff < 1.5) {
+        p.splat = 1.0;
+        p.flash = 1.0;
       }
     }
   }
@@ -410,12 +576,15 @@ export class Arena {
 
     for (let i = 0; i < this.pylons.length; i += 1) {
       const p = this.pylons[i];
+      if (p.splat > 0) {
+        p.splat = Math.max(0, p.splat - dt * 1.9);
+      }
       if (p.flash > 0) {
         p.flash = Math.max(0, p.flash - dt * 2.6);
-        p.bladeMat.color.setHex(0xff8c38);
-        p.bladeMat.opacity = 0.14 + p.flash * 0.68;
-        p.coreMat.emissive.setHex(0xffb830);
-        p.coreMat.emissiveIntensity = 1.6 + p.flash * 1.4;
+        p.bladeMat.color.setHex(p.splat > 0.2 ? 0xffe44d : 0xff8c38);
+        p.bladeMat.opacity = 0.16 + Math.max(p.flash, p.splat) * 0.78;
+        p.coreMat.emissive.setHex(p.splat > 0.2 ? 0xffffff : 0xffb830);
+        p.coreMat.emissiveIntensity = 1.8 + Math.max(p.flash, p.splat) * 1.6;
       } else {
         const defaultBlade = Math.cos(p.angle) < -0.2 ? 0x3bf6ff : Math.cos(p.angle) > 0.2 ? 0xff5a6e : 0x58e2ff;
         p.bladeMat.color.setHex(defaultBlade);

@@ -1,7 +1,24 @@
 import * as THREE from 'three';
 import { ROUNDS_TO_WIN } from '../game/types';
-import type { MatchPhase, RoundBannerState } from '../game/types';
+import type {
+  DojoStats,
+  GameMode,
+  MatchPhase,
+  RoundBannerState,
+} from '../game/types';
+import type { MonsterConfig } from '../game/roster';
 import type { Fighter } from '../game/Fighter';
+
+export interface FloatingHudContext {
+  playerConfig: MonsterConfig;
+  aiConfig: MonsterConfig;
+  mode: GameMode;
+  arcadeStage: number;
+  dojoStats: DojoStats;
+  placementActive: boolean;
+  placementScale: number;
+  placementHitLocked: boolean;
+}
 
 export class FloatingHud {
   public readonly mesh: THREE.Mesh;
@@ -33,14 +50,13 @@ export class FloatingHud {
       side: THREE.DoubleSide,
     });
     this.mesh = new THREE.Mesh(geo, mat);
-    // Anchored just above the back edge of the arena so center view stays uncluttered
     this.mesh.position.set(0, 0.54, -0.68);
     this.mesh.rotation.x = 0.08;
   }
 
-  public resetTrails(): void {
-    this.playerHpTrail = 100;
-    this.aiHpTrail = 100;
+  public resetTrails(playerMaxHp: number = 100, aiMaxHp: number = 100): void {
+    this.playerHpTrail = playerMaxHp;
+    this.aiHpTrail = aiMaxHp;
     this.lastHash = '';
   }
 
@@ -52,10 +68,10 @@ export class FloatingHud {
     roundTimeLeft: number,
     phase: MatchPhase,
     banner: RoundBannerState | null,
+    context: FloatingHudContext,
   ): void {
     this.elapsed += dt;
 
-    // Smooth delayed white damage-trail bar
     if (this.playerHpTrail > player.hp) {
       this.playerHpTrail = Math.max(player.hp, this.playerHpTrail - dt * 36);
     } else {
@@ -69,45 +85,61 @@ export class FloatingHud {
     }
 
     this.drawCooldown -= dt;
-    const specialPulse =
-      player.special >= player.maxSpecial || ai.special >= ai.maxSpecial
+    const pulseTick =
+      player.special >= player.maxSpecial ||
+      ai.special >= ai.maxSpecial ||
+      player.overdriveActive ||
+      ai.overdriveActive
         ? Math.floor(this.elapsed * 8)
         : 0;
+
     const hash = [
+      context.playerConfig.key,
+      context.aiConfig.key,
+      context.mode,
+      context.arcadeStage,
+      context.placementActive ? 1 : 0,
+      context.placementScale.toFixed(1),
+      context.placementHitLocked ? 1 : 0,
+      context.dojoStats.parryStreak,
+      context.dojoStats.maxCombo,
+      context.dojoStats.lastTiming ?? '',
       Math.round(player.hp),
       Math.round(this.playerHpTrail),
       Math.round(player.stamina),
       Math.round(player.special),
       player.roundsWon,
       player.comboCount,
+      player.overdriveActive ? 1 : 0,
       Math.round(ai.hp),
       Math.round(this.aiHpTrail),
       Math.round(ai.stamina),
       Math.round(ai.special),
       ai.roundsWon,
       ai.comboCount,
+      ai.overdriveActive ? 1 : 0,
       roundNumber,
       Math.ceil(roundTimeLeft),
       phase,
       banner?.text ?? '',
-      specialPulse,
+      pulseTick,
     ].join('|');
 
-    if (hash === this.lastHash && this.drawCooldown > 0) {
-      return;
-    }
     if (hash === this.lastHash) {
       return;
     }
 
-    // Throttle to ~30Hz on steady animation frames, force immediately on major changes
-    if (this.drawCooldown > 0 && phase === 'fighting' && Math.abs(player.hp - this.playerHpTrail) > 0.5) {
+    if (
+      this.drawCooldown > 0 &&
+      phase === 'fighting' &&
+      Math.abs(player.hp - this.playerHpTrail) > 0.5
+    ) {
       return;
     }
 
     this.lastHash = hash;
     this.drawCooldown = 0.032;
-    this.render(player, ai, roundNumber, roundTimeLeft, phase, banner);
+    this.render(player, ai, roundNumber, roundTimeLeft, phase, banner, context);
   }
 
   private render(
@@ -117,6 +149,7 @@ export class FloatingHud {
     roundTimeLeft: number,
     phase: MatchPhase,
     banner: RoundBannerState | null,
+    context: FloatingHudContext,
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -125,96 +158,169 @@ export class FloatingHud {
     const h = this.canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle luminous holographic header frame — NO opaque black panel fill
     ctx.save();
-    this.drawBracketFrame(ctx, 18, 22, 412, 118, '#00f5ff', 'left');
-    this.drawBracketFrame(ctx, w - 430, 22, 412, 118, '#ff4d6a', 'right');
-
-    // Center round badge & countdown timer
     const cx = w / 2;
-    ctx.fillStyle = 'rgba(20, 68, 92, 0.32)';
+
+    this.drawBracketFrame(ctx, 18, 22, 412, 118, context.playerConfig.palette.hudPrimaryCss, 'left');
+    this.drawBracketFrame(ctx, w - 430, 22, 412, 118, context.aiConfig.palette.hudPrimaryCss, 'right');
+
+    // Center mode / round / timer module
+    ctx.fillStyle = 'rgba(20, 68, 92, 0.34)';
     ctx.strokeStyle = 'rgba(200, 250, 255, 0.85)';
     ctx.lineWidth = 2.5;
-    this.roundRect(ctx, cx - 72, 16, 144, 112, 18);
+    this.roundRect(ctx, cx - 76, 16, 152, 112, 18);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#c8f8ff';
-    ctx.font = '700 18px "Orbitron", "Segoe UI", sans-serif';
-    ctx.fillText(`ROUND ${Math.min(3, roundNumber)}/3`, cx, 40);
+    ctx.fillStyle = '#d4faff';
+    ctx.font = '700 16px "Orbitron", "Segoe UI", sans-serif';
 
-    const timeVal = Math.max(0, Math.ceil(roundTimeLeft));
-    ctx.fillStyle = timeVal <= 10 && phase === 'fighting' ? '#ffd147' : '#ffffff';
-    ctx.shadowColor = timeVal <= 10 ? '#ff9d00' : '#00f5ff';
-    ctx.shadowBlur = 14;
-    ctx.font = '800 54px "Orbitron", "Segoe UI", sans-serif';
-    ctx.fillText(String(timeVal).padStart(2, '0'), cx, 86);
+    const headerLabel =
+      context.mode === 'training'
+        ? 'DOJO'
+        : context.mode === 'arcade'
+          ? `STG ${context.arcadeStage}/3 · R${Math.min(3, roundNumber)}`
+          : `ROUND ${Math.min(3, roundNumber)}/3`;
+    ctx.fillText(headerLabel, cx, 40);
+
+    if (context.mode === 'training') {
+      ctx.fillStyle = '#84ffcf';
+      ctx.shadowColor = '#28ff9c';
+      ctx.shadowBlur = 14;
+      ctx.font = '800 50px "Orbitron", "Segoe UI", sans-serif';
+      ctx.fillText('∞', cx, 86);
+    } else {
+      const timeVal = Math.max(0, Math.ceil(roundTimeLeft));
+      ctx.fillStyle = timeVal <= 10 && phase === 'fighting' ? '#ffd147' : '#ffffff';
+      ctx.shadowColor = timeVal <= 10 ? '#ff9d00' : context.playerConfig.palette.hudPrimaryCss;
+      ctx.shadowBlur = 14;
+      ctx.font = '800 54px "Orbitron", "Segoe UI", sans-serif';
+      ctx.fillText(String(timeVal).padStart(2, '0'), cx, 86);
+    }
     ctx.shadowBlur = 0;
 
-    // Left Fighter: VOLT-LYNX (Player)
+    // Left Fighter Panel
     this.drawFighterPanel(
       ctx,
       36,
       player,
       this.playerHpTrail,
-      'VOLT-LYNX',
-      '#00f5ff',
-      '#48b8ff',
+      context.playerConfig.name,
+      context.playerConfig.palette.hudPrimaryCss,
+      context.playerConfig.palette.hudSecondaryCss,
       false,
+      context.mode !== 'training',
     );
 
-    // Right Fighter: MAGMA-REX (AI)
+    // Right Fighter Panel
     this.drawFighterPanel(
       ctx,
       w - 36 - 376,
       ai,
       this.aiHpTrail,
-      'MAGMA-REX',
-      '#ff3e5a',
-      '#ff8c2e',
+      context.aiConfig.name,
+      context.aiConfig.palette.hudPrimaryCss,
+      context.aiConfig.palette.hudSecondaryCss,
       true,
+      context.mode !== 'training',
     );
 
-    // Combo Counter badges anchored under respective fighter bars (yield when wide banner shows)
-    const bannerWide = Boolean(banner && banner.text && banner.text.length >= 10);
+    // Placement Mode overlay strip replaces lower banners when active
+    if (context.placementActive) {
+      const lockText = context.placementHitLocked ? 'SURFACE LOCKED' : 'FREE PLACE';
+      const text = `PLACE · ${context.placementScale.toFixed(1)}× · ${lockText}`;
+      this.drawCenterBanner(ctx, cx, 198, text, '#28ff9c');
+      ctx.restore();
+      this.texture.needsUpdate = true;
+      return;
+    }
+
+    // Overdrive indicator pills under fighter panels
+    const activeBannerText = banner?.text ?? '';
+    const bannerWide = activeBannerText.length >= 10;
+
     if (!bannerWide) {
       if (player.comboCount >= 2) {
-        this.drawComboBadge(ctx, 210, 178, player.comboCount, '#00f5ff');
+        this.drawComboBadge(ctx, 210, 170, player.comboCount, context.playerConfig.palette.hudPrimaryCss);
+      } else if (player.overdriveActive) {
+        this.drawSmallTag(ctx, 130, 168, 'OVERDRIVE +15%', '#ffe44d');
       }
+
       if (ai.comboCount >= 2) {
-        this.drawComboBadge(ctx, w - 210, 178, ai.comboCount, '#ff6848');
+        this.drawComboBadge(ctx, w - 210, 170, ai.comboCount, context.aiConfig.palette.hudPrimaryCss);
+      } else if (ai.overdriveActive) {
+        this.drawSmallTag(ctx, w - 130, 168, 'OVERDRIVE +15%', '#ff8c2e');
       }
     }
 
-    // Dynamic high-contrast center status banner (ROUND 1 / FIGHT! / K.O.! / VICTORY!)
-    if (banner && banner.text) {
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = '900 48px "Orbitron", "Segoe UI", sans-serif';
-
-      // Crisp translucent luminous halo strip so text stays sharp over bright rooms
-      const textW = Math.min(w - 140, ctx.measureText(banner.text).width + 64);
-      ctx.fillStyle = 'rgba(18, 48, 72, 0.42)';
-      this.roundRect(ctx, cx - textW / 2, 166, textW, 64, 14);
-      ctx.fill();
-
-      ctx.strokeStyle = banner.color;
-      ctx.lineWidth = 3;
-      this.roundRect(ctx, cx - textW / 2, 166, textW, 64, 14);
-      ctx.stroke();
-
-      ctx.shadowColor = banner.color;
-      ctx.shadowBlur = 20;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(banner.text, cx, 199);
-      ctx.restore();
+    // Dojo live stats readout anchored cleanly below combo badge band
+    if (context.mode === 'training' && !activeBannerText) {
+      const timing = context.dojoStats.lastTiming
+        ? context.dojoStats.lastTiming.toUpperCase()
+        : '—';
+      const statsStr = `PARRY ${context.dojoStats.parryStreak}   ·   MAX COMBO ${context.dojoStats.maxCombo}   ·   TIMING: ${timing}`;
+      this.drawSmallTag(ctx, cx, 226, statsStr, '#84ffcf', 610);
+    } else if (banner && banner.text) {
+      this.drawCenterBanner(ctx, cx, 199, banner.text, banner.color);
     }
 
     ctx.restore();
     this.texture.needsUpdate = true;
+  }
+
+  private drawCenterBanner(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    text: string,
+    color: string,
+  ): void {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 44px "Orbitron", "Segoe UI", sans-serif';
+
+    const textW = Math.min(this.canvas.width - 100, ctx.measureText(text).width + 64);
+    ctx.fillStyle = 'rgba(18, 48, 72, 0.44)';
+    this.roundRect(ctx, cx - textW / 2, cy - 31, textW, 62, 14);
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    this.roundRect(ctx, cx - textW / 2, cy - 31, textW, 62, 14);
+    ctx.stroke();
+
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 20;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, cx, cy + 1);
+    ctx.restore();
+  }
+
+  private drawSmallTag(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    text: string,
+    color: string,
+    minWidth: number = 190,
+  ): void {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 18px "Orbitron", "Segoe UI", sans-serif';
+    const w = Math.max(minWidth, ctx.measureText(text).width + 36);
+    ctx.fillStyle = 'rgba(20, 56, 80, 0.44)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    this.roundRect(ctx, cx - w / 2, cy - 18, w, 36, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, cx, cy + 1);
+    ctx.restore();
   }
 
   private drawBracketFrame(
@@ -226,7 +332,6 @@ export class FloatingHud {
     accent: string,
     side: 'left' | 'right',
   ): void {
-    // Semi-transparent glass-blue tint keeps text legible on real bright walls without rendering black
     ctx.fillStyle = side === 'left' ? 'rgba(0, 120, 165, 0.24)' : 'rgba(165, 32, 58, 0.24)';
     this.roundRect(ctx, x, y, w, h, 14);
     ctx.fill();
@@ -261,12 +366,12 @@ export class FloatingHud {
     primaryColor: string,
     secondaryColor: string,
     mirrored: boolean,
+    showRoundDiamonds: boolean,
   ): void {
     const barW = 376;
 
-    // Name & round win diamonds
     ctx.textBaseline = 'middle';
-    ctx.font = '800 22px "Orbitron", "Segoe UI", sans-serif';
+    ctx.font = '800 20px "Orbitron", "Segoe UI", sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.shadowColor = primaryColor;
     ctx.shadowBlur = 10;
@@ -274,23 +379,23 @@ export class FloatingHud {
     ctx.fillText(name, mirrored ? x + barW : x, 44);
     ctx.shadowBlur = 0;
 
-    // Round win diamonds
-    for (let i = 0; i < ROUNDS_TO_WIN; i += 1) {
-      const won = i < fighter.roundsWon;
-      const dx = mirrored ? x + 16 + i * 28 : x + barW - 16 - i * 28;
-      const dy = 44;
-      ctx.save();
-      ctx.translate(dx, dy);
-      ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = won ? '#ffe44d' : 'rgba(255, 255, 255, 0.22)';
-      ctx.strokeStyle = won ? '#ffffff' : primaryColor;
-      ctx.lineWidth = 2;
-      ctx.fillRect(-7, -7, 14, 14);
-      ctx.strokeRect(-7, -7, 14, 14);
-      ctx.restore();
+    if (showRoundDiamonds) {
+      for (let i = 0; i < ROUNDS_TO_WIN; i += 1) {
+        const won = i < fighter.roundsWon;
+        const dx = mirrored ? x + 16 + i * 28 : x + barW - 16 - i * 28;
+        const dy = 44;
+        ctx.save();
+        ctx.translate(dx, dy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = won ? '#ffe44d' : 'rgba(255, 255, 255, 0.22)';
+        ctx.strokeStyle = won ? '#ffffff' : primaryColor;
+        ctx.lineWidth = 2;
+        ctx.fillRect(-7, -7, 14, 14);
+        ctx.strokeRect(-7, -7, 14, 14);
+        ctx.restore();
+      }
     }
 
-    // 1. Health Bar with delayed white damage trail
     const hpY = 62;
     const hpH = 26;
     const hpPct = Math.max(0, Math.min(1, fighter.hp / fighter.maxHp));
@@ -300,21 +405,22 @@ export class FloatingHud {
     this.roundRect(ctx, x, hpY, barW, hpH, 6);
     ctx.fill();
 
-    // Trail fill
     const trailW = barW * trailPct;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     this.roundRect(ctx, mirrored ? x + (barW - trailW) : x, hpY, trailW, hpH, 6);
     ctx.fill();
 
-    // HP fill
     const fillW = barW * hpPct;
     const hpGrad = ctx.createLinearGradient(x, 0, x + barW, 0);
-    if (mirrored) {
+    if (fighter.overdriveActive && Math.sin(this.elapsed * 16) > 0) {
+      hpGrad.addColorStop(0, '#ffe44d');
+      hpGrad.addColorStop(1, '#ffffff');
+    } else if (mirrored) {
       hpGrad.addColorStop(0, secondaryColor);
       hpGrad.addColorStop(1, primaryColor);
     } else {
       hpGrad.addColorStop(0, primaryColor);
-      hpGrad.addColorStop(1, '#84fff9');
+      hpGrad.addColorStop(1, '#ffffff');
     }
     ctx.fillStyle = hpGrad;
     if (fillW > 2) {
@@ -322,13 +428,11 @@ export class FloatingHud {
       ctx.fill();
     }
 
-    // Numeric HP readout
     ctx.fillStyle = '#0c2836';
     ctx.font = '800 15px "Orbitron", "Segoe UI", sans-serif';
     ctx.textAlign = mirrored ? 'left' : 'right';
     ctx.fillText(`${Math.ceil(fighter.hp)}`, mirrored ? x + 10 : x + barW - 10, hpY + hpH / 2 + 1);
 
-    // 2. Stamina Bar
     const stamY = 96;
     const stamH = 12;
     const stamPct = Math.max(0, Math.min(1, fighter.stamina / fighter.maxStamina));
@@ -342,7 +446,6 @@ export class FloatingHud {
       ctx.fill();
     }
 
-    // 3. Special Meter Bar
     const spY = 114;
     const spH = 14;
     const spPct = Math.max(0, Math.min(1, fighter.special / fighter.maxSpecial));

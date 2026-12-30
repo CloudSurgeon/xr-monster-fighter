@@ -1,5 +1,5 @@
 import { createEmptyInput } from './types';
-import type { FighterInput } from './types';
+import type { FighterInput, TrainingDummyBehavior } from './types';
 import type { Fighter } from './Fighter';
 
 type AIIntent =
@@ -66,6 +66,7 @@ export class AIOpponent {
   private strafeDir = 1;
   private lightHitsQueued = 0;
   private lightTapCooldown = 0;
+  private dojoAttackTimer = 1.0;
   private reactedToAttack = false;
   private seed = 1337;
 
@@ -75,6 +76,7 @@ export class AIOpponent {
     this.strafeDir = 1;
     this.lightHitsQueued = 0;
     this.lightTapCooldown = 0;
+    this.dojoAttackTimer = 0.9;
     this.reactedToAttack = false;
   }
 
@@ -83,7 +85,6 @@ export class AIOpponent {
   }
 
   private rand(): number {
-    // Deterministic lightweight LCG so tests stay reproducible
     this.seed = (this.seed * 1664525 + 1013904223) >>> 0;
     return this.seed / 4294967296;
   }
@@ -92,14 +93,61 @@ export class AIOpponent {
     return min + this.rand() * (max - min);
   }
 
+  public thinkTraining(
+    ai: Fighter,
+    player: Fighter,
+    behavior: TrainingDummyBehavior,
+    dt: number,
+  ): FighterInput {
+    const input = createEmptyInput();
+    if (behavior === 'passive') {
+      return input;
+    }
+    if (behavior === 'sparring') {
+      return this.think(ai, player, 1, dt, 0.9);
+    }
+
+    // 'heavy_telegraphs': approaches into range and fires telegraphed heavy slams every ~1.4s
+    const dx = player.x - ai.x;
+    const dz = player.z - ai.z;
+    const dist = Math.hypot(dx, dz);
+    const toPlayerX = dist > 1e-5 ? dx / dist : -1;
+    const toPlayerZ = dist > 1e-5 ? dz / dist : 0;
+
+    if (dist > 0.36) {
+      input.moveX = toPlayerX;
+      input.moveZ = toPlayerZ;
+      return input;
+    }
+
+    this.dojoAttackTimer -= dt;
+    if (this.dojoAttackTimer <= 0 && ai.canAct() && ai.stamina >= 24) {
+      input.heavyPressed = true;
+      this.dojoAttackTimer = 1.45;
+    }
+    return input;
+  }
+
   public think(
     ai: Fighter,
     player: Fighter,
     roundNumber: number,
     dt: number,
+    stageMultiplier: number = 1.0,
   ): FighterInput {
     const input = createEmptyInput();
-    const profile = getAIRoundProfile(roundNumber);
+    const baseProfile = getAIRoundProfile(roundNumber);
+    const paceScale = Math.max(0.75, Math.min(1.25, stageMultiplier));
+    const profile: AIRoundProfile = {
+      decisionMin: baseProfile.decisionMin / paceScale,
+      decisionMax: baseProfile.decisionMax / paceScale,
+      heavyWindup: baseProfile.heavyWindup,
+      lightComboTarget: baseProfile.lightComboTarget,
+      blockChance: Math.min(0.65, baseProfile.blockChance * paceScale),
+      dashChance: Math.min(0.6, baseProfile.dashChance * paceScale),
+      heavyChance: baseProfile.heavyChance,
+      punishChance: Math.min(0.92, baseProfile.punishChance * paceScale),
+    };
 
     this.intentTimer -= dt;
     this.lightTapCooldown = Math.max(0, this.lightTapCooldown - dt);
@@ -112,17 +160,16 @@ export class AIOpponent {
     const tangentX = -toPlayerZ * this.strafeDir;
     const tangentZ = toPlayerX * this.strafeDir;
 
-    // Reset reactive flag once player is no longer attacking
     if (!player.isAttackState()) {
       this.reactedToAttack = false;
     }
 
-    // Immediate punish opportunity when player is staggered, guard broken, or whiff-recovering
     if (
       ai.canAct() &&
       dist < 0.56 &&
       (player.state === 'guard_broken' ||
         player.state === 'staggered' ||
+        player.state === 'wall_splat' ||
         (player.state === 'heavy_attack' && player.isAttackInRecovery())) &&
       this.intent !== 'punish' &&
       this.rand() < profile.punishChance
@@ -132,7 +179,6 @@ export class AIOpponent {
       this.lightHitsQueued = profile.lightComboTarget;
     }
 
-    // Reactive block against player's incoming strikes
     if (
       ai.canAct() &&
       !this.reactedToAttack &&
@@ -150,11 +196,10 @@ export class AIOpponent {
       }
     }
 
-    // Unleash Special immediately when full and within radial blast range
     if (
       ai.canAct() &&
       ai.special >= ai.maxSpecial &&
-      dist < 0.56 &&
+      dist < 0.58 &&
       this.intent !== 'attack_special' &&
       (roundNumber >= 2 || this.rand() < 0.55)
     ) {
@@ -164,22 +209,18 @@ export class AIOpponent {
       return input;
     }
 
-    // Pick next tactical intent when timer expires or current intent completes
     if (this.intentTimer <= 0) {
       this.pickNextIntent(ai, player, profile, dist);
     }
 
-    // Execute active intent
     switch (this.intent) {
       case 'block_react': {
         input.blockHeld = true;
-        // Strafe slowly while blocking
         input.moveX = tangentX * 0.35;
         input.moveZ = tangentZ * 0.35;
         break;
       }
       case 'circle': {
-        // Maintain spacing around 0.44m while circling
         const radial = dist > 0.50 ? 0.55 : dist < 0.30 ? -0.45 : 0;
         input.moveX = tangentX * 0.8 + toPlayerX * radial;
         input.moveZ = tangentZ * 0.8 + toPlayerZ * radial;
@@ -290,7 +331,6 @@ export class AIOpponent {
       this.strafeDir *= -1;
     }
 
-    // Back off slightly if low stamina
     if (ai.stamina < 24) {
       this.intent = 'retreat';
       this.intentTimer = this.randRange(0.45, 0.78);
@@ -305,7 +345,6 @@ export class AIOpponent {
 
     const roll = this.rand();
     if (player.state === 'block' && roll < 0.65 && ai.stamina >= 28) {
-      // Punish turtle players with telegraphed heavy guard-break!
       this.intent = 'attack_heavy';
       this.intentTimer = 0.45;
       return;

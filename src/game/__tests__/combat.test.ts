@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { applyRadialDeadzone } from '../../input/InputManager';
+import { clampArenaScale } from '../../scene/Arena';
 import { Fighter } from '../Fighter';
-import { stepCombat } from '../CombatSystem';
+import { collectActiveDangerZones, stepCombat } from '../CombatSystem';
 import { AIOpponent, getAIRoundProfile } from '../AIOpponent';
+import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from '../roster';
 import {
+  ARENA_MAX_SCALE,
+  ARENA_MIN_SCALE,
   ARENA_RADIUS,
   ATTACK_SPECS,
   GAMEPAD_DEADZONE,
   MAX_HP,
   MAX_STAMINA,
+  OVERDRIVE_DAMAGE_MULT,
+  PARRY_WINDOW,
   createEmptyInput,
 } from '../types';
+import type { SpecialHazard } from '../types';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -35,6 +42,29 @@ describe('Gamepad radial deadzone', () => {
   });
 });
 
+describe('Roster & Arena Scale', () => {
+  it('defines 4 distinct fighters and gives Aegis-Golem an extended parry window', () => {
+    expect(MONSTER_LIST).toHaveLength(4);
+    const golem = new Fighter('player', 'aegis-golem');
+    expect(golem.getEffectiveParryWindow()).toBeCloseTo(PARRY_WINDOW + 0.07, 4);
+    expect(golem.maxHp).toBe(MONSTER_ROSTER['aegis-golem'].maxHp);
+  });
+
+  it('builds a 3-stage arcade ladder excluding the player fighter', () => {
+    for (const m of MONSTER_LIST) {
+      const ladder = getArcadeOpponents(m.key);
+      expect(ladder).toHaveLength(3);
+      expect(ladder).not.toContain(m.key);
+    }
+  });
+
+  it('clamps arena scale between 0.70 and 2.50', () => {
+    expect(clampArenaScale(0.2)).toBe(ARENA_MIN_SCALE);
+    expect(clampArenaScale(1.25)).toBe(1.25);
+    expect(clampArenaScale(5.0)).toBe(ARENA_MAX_SCALE);
+  });
+});
+
 describe('Combat mechanics & 3-hit combo chain', () => {
   it('chains light1 -> light2 -> light3 and drains stamina', () => {
     const player = new Fighter('player');
@@ -44,14 +74,12 @@ describe('Combat mechanics & 3-hit combo chain', () => {
 
     const idle = createEmptyInput();
 
-    // Start light1
     const tapLight = { ...idle, lightPressed: true };
     stepCombat(player, ai, tapLight, idle, 0.016);
     expect(player.activeAttack).toBe('light1');
     expect(player.comboStep).toBe(1);
     expect(player.stamina).toBeLessThan(MAX_STAMINA);
 
-    // Advance into active/recovery while holding/buffering lightPressed to queue light2
     for (let i = 0; i < 18; i += 1) {
       stepCombat(player, ai, tapLight, idle, 0.02);
       if (player.activeAttack === 'light2') break;
@@ -59,7 +87,6 @@ describe('Combat mechanics & 3-hit combo chain', () => {
     expect(player.activeAttack).toBe('light2');
     expect(player.comboStep).toBe(2);
 
-    // Advance again with lightPressed queued to trigger light3 finisher
     for (let i = 0; i < 20; i += 1) {
       stepCombat(player, ai, tapLight, idle, 0.02);
       if (player.activeAttack === 'light3') break;
@@ -75,17 +102,14 @@ describe('Combat mechanics & 3-hit combo chain', () => {
     ai.x = 0.16;
 
     const idle = createEmptyInput();
-    // AI winds up a heavy attack
     stepCombat(player, ai, idle, { ...idle, heavyPressed: true }, 0.016);
     expect(ai.activeAttack).toBe('heavy');
 
-    // Step through most of heavy windup before active frame opens
     for (let i = 0; i < 18; i += 1) {
       stepCombat(player, ai, idle, idle, 0.02);
     }
     expect(ai.isAttackActive()).toBe(false);
 
-    // Player presses block right before impact -> timed parry window active!
     const blockTap = { ...idle, blockHeld: true, blockJustPressed: true };
     const blockHold = { ...idle, blockHeld: true };
     let parried = false;
@@ -110,12 +134,10 @@ describe('Combat mechanics & 3-hit combo chain', () => {
     ai.x = 0.16;
 
     const idle = createEmptyInput();
-    // Player holds block early so parry window expires before heavy hits
     const blockHold = { ...idle, blockHeld: true };
     stepCombat(player, ai, { ...blockHold, blockJustPressed: true }, idle, 0.02);
-    player.parryWindowTimer = 0; // force standard non-parry block state
+    player.parryWindowTimer = 0;
 
-    // AI launches heavy attack
     stepCombat(player, ai, blockHold, { ...idle, heavyPressed: true }, 0.02);
 
     let guardBroken = false;
@@ -143,12 +165,10 @@ describe('Combat mechanics & 3-hit combo chain', () => {
     stepCombat(player, ai, idle, { ...idle, lightPressed: true }, 0.016);
     expect(ai.activeAttack).toBe('light1');
 
-    // Player dashes sideways right before active window
     stepCombat(player, ai, { ...idle, dashPressed: true, moveZ: 1 }, idle, 0.016);
     expect(player.state).toBe('dash');
     expect(player.dashInvulnTimer).toBeGreaterThan(0);
 
-    // Run through AI's light1 active frames
     for (let i = 0; i < 12; i += 1) {
       stepCombat(player, ai, idle, idle, 0.016);
     }
@@ -167,6 +187,165 @@ describe('Combat mechanics & 3-hit combo chain', () => {
     }
 
     expect(Math.hypot(player.x, player.z)).toBeLessThanOrEqual(ARENA_RADIUS - player.radius + 1e-4);
+  });
+});
+
+describe('Upgraded mechanics: Overdrive, Wall-Splat, Signature Specials & Dojo', () => {
+  it('activates Overdrive at <= 25% HP and amplifies damage by 15%', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.16;
+    ai.x = 0.16;
+    player.hp = 28; // one hit will push below 25%
+
+    const idle = createEmptyInput();
+    stepCombat(player, ai, idle, { ...idle, lightPressed: true }, 0.016);
+    let overdriveSeen = false;
+    for (let i = 0; i < 12; i += 1) {
+      const res = stepCombat(player, ai, idle, idle, 0.016);
+      if (res.events.some((e) => e.type === 'overdrive' && e.fighter === 'player')) {
+        overdriveSeen = true;
+        break;
+      }
+    }
+
+    expect(overdriveSeen).toBe(true);
+    expect(player.overdriveActive).toBe(true);
+
+    // Next attack deals amplified Overdrive damage
+    player.state = 'idle';
+    ai.state = 'idle';
+    ai.x = 0.14;
+    player.x = -0.14;
+    const hpBefore = ai.hp;
+    stepCombat(player, ai, { ...idle, lightPressed: true }, idle, 0.016);
+    for (let i = 0; i < 10; i += 1) {
+      stepCombat(player, ai, idle, idle, 0.016);
+    }
+    const expected = Math.round(ATTACK_SPECS.light1.damage * player.config.damageMult * OVERDRIVE_DAMAGE_MULT);
+    expect(hpBefore - ai.hp).toBe(expected);
+  });
+
+  it('triggers Wall-Splat once per combo when knocked hard into the barrier and grants +10 special', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.2;
+    ai.x = ARENA_RADIUS - ai.radius - 0.01;
+    ai.applyHitstun(0.4, 2.2, 0, 'player');
+    const specialBefore = player.special;
+
+    const res = stepCombat(player, ai, createEmptyInput(), createEmptyInput(), 0.02);
+    expect(res.events.some((e) => e.type === 'wall_splat')).toBe(true);
+    expect(ai.state).toBe('wall_splat');
+    expect(ai.wallSplatUsedInCombo).toBe(true);
+    expect(player.special).toBe(specialBefore + 10);
+
+    // Second hard barrier impact during same combo does NOT re-trigger wall_splat
+    ai.x = ARENA_RADIUS - ai.radius - 0.005;
+    ai.state = 'hitstun';
+    ai.vx = 2.0;
+    const res2 = stepCombat(player, ai, createEmptyInput(), createEmptyInput(), 0.02);
+    expect(res2.events.some((e) => e.type === 'wall_splat')).toBe(false);
+  });
+
+  it('executes Aegis-Golem healing nova and Magma-Rex tracking geyser hazards', () => {
+    const golem = new Fighter('player', 'aegis-golem');
+    const target = new Fighter('ai', 'volt-lynx');
+    golem.hp = 60;
+    golem.special = 100;
+    golem.x = -0.15;
+    target.x = 0.15;
+
+    const idle = createEmptyInput();
+    stepCombat(golem, target, { ...idle, specialPressed: true }, idle, 0.02);
+    for (let i = 0; i < 16; i += 1) {
+      stepCombat(golem, target, idle, idle, 0.02);
+    }
+    expect(golem.hp).toBe(72);
+
+    // Magma-Rex spawns tracking floor geysers that project danger zones and erupt
+    const magma = new Fighter('ai', 'magma-rex');
+    const player = new Fighter('player', 'volt-lynx');
+    magma.special = 100;
+    magma.x = 0.25;
+    player.x = -0.25;
+    const hazards: SpecialHazard[] = [];
+
+    stepCombat(player, magma, idle, { ...idle, specialPressed: true }, 0.02, undefined, true, { hazards });
+    for (let i = 0; i < 20; i += 1) {
+      stepCombat(player, magma, idle, idle, 0.02, undefined, true, { hazards });
+    }
+    expect(hazards.length).toBeGreaterThanOrEqual(1);
+    const zones = collectActiveDangerZones(player, magma, hazards);
+    expect(zones.some((z) => z.isGeyser)).toBe(true);
+
+    let erupted = false;
+    for (let i = 0; i < 40; i += 1) {
+      const r = stepCombat(player, magma, idle, idle, 0.02, undefined, true, { hazards });
+      if (r.events.some((e) => e.type === 'hazard_erupt')) {
+        erupted = true;
+        break;
+      }
+    }
+    expect(erupted).toBe(true);
+  });
+
+  it('executes multi-hit Volt-Lynx Blink Barrage and Zephyr-Mantis Cyclone Vortex', () => {
+    const lynx = new Fighter('player', 'volt-lynx');
+    const dummy = new Fighter('ai', 'aegis-golem');
+    lynx.special = 100;
+    lynx.x = -0.35;
+    dummy.x = 0.25;
+
+    const idle = createEmptyInput();
+    let blinkSteps = 0;
+    stepCombat(lynx, dummy, { ...idle, specialPressed: true }, idle, 0.02);
+    for (let i = 0; i < 40; i += 1) {
+      const r = stepCombat(lynx, dummy, idle, idle, 0.02);
+      blinkSteps += r.events.filter((e) => e.type === 'special_strike' && e.monsterKey === 'volt-lynx').length;
+    }
+    expect(blinkSteps).toBe(3);
+
+    const mantis = new Fighter('player', 'zephyr-mantis');
+    mantis.special = 100;
+    mantis.x = -0.18;
+    dummy.resetForRound();
+    dummy.x = 0.14;
+    let vortexSteps = 0;
+    stepCombat(mantis, dummy, { ...idle, specialPressed: true }, idle, 0.02);
+    for (let i = 0; i < 36; i += 1) {
+      const r = stepCombat(mantis, dummy, idle, idle, 0.02);
+      vortexSteps += r.events.filter((e) => e.type === 'special_strike' && e.monsterKey === 'zephyr-mantis').length;
+    }
+    expect(vortexSteps).toBe(3);
+  });
+
+  it('emits Parry Dojo timing diagnostics and prevents KO in training mode', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.15;
+    ai.x = 0.15;
+    player.hp = 5;
+
+    const idle = createEmptyInput();
+    stepCombat(player, ai, idle, { ...idle, lightPressed: true }, 0.02, undefined, true, { mode: 'training' });
+    for (let i = 0; i < 12; i += 1) {
+      stepCombat(player, ai, idle, idle, 0.02, undefined, true, { mode: 'training' });
+    }
+    expect(player.hp).toBe(1); // Non-lethal dojo floor
+
+    // Pressing block right after getting hit reports 'late' timing
+    const lateRes = stepCombat(
+      player,
+      ai,
+      { ...idle, blockHeld: true, blockJustPressed: true },
+      idle,
+      0.02,
+      undefined,
+      true,
+      { mode: 'training' },
+    );
+    expect(lateRes.events.some((e) => e.type === 'parry_timing' && e.timing === 'late')).toBe(true);
   });
 });
 

@@ -1,3 +1,5 @@
+import { MONSTER_ROSTER } from './roster';
+import type { MonsterConfig, MonsterKey } from './roster';
 import {
   ARENA_RADIUS,
   ATTACK_SPECS,
@@ -9,14 +11,17 @@ import {
   FIGHTER_DASH_SPEED,
   FIGHTER_MOVE_SPEED,
   FIGHTER_RADIUS,
-  MAX_HP,
   MAX_SPECIAL,
   MAX_STAMINA,
+  OVERDRIVE_HP_THRESHOLD,
+  OVERDRIVE_SPECIAL_MULT,
   PARRY_COOLDOWN,
   PARRY_WINDOW,
   STAMINA_BLOCK_REGEN_PER_SEC,
   STAMINA_REGEN_DELAY,
   STAMINA_REGEN_PER_SEC,
+  WALL_SPLAT_STUN,
+  WALL_SPLAT_VELOCITY,
 } from './types';
 import type {
   AttackKind,
@@ -29,6 +34,8 @@ import type {
 export class Fighter {
   public readonly id: FighterId;
   public readonly radius: number = FIGHTER_RADIUS;
+  public monsterKey: MonsterKey;
+  public config: MonsterConfig;
 
   public x = 0;
   public z = 0;
@@ -36,8 +43,8 @@ export class Fighter {
   public vz = 0;
   public facingAngle = 0;
 
-  public hp = MAX_HP;
-  public maxHp = MAX_HP;
+  public hp = 100;
+  public maxHp = 100;
   public stamina = MAX_STAMINA;
   public maxStamina = MAX_STAMINA;
   public special = 0;
@@ -67,9 +74,35 @@ export class Fighter {
   public comboCount = 0;
   public comboResetTimer = 0;
 
-  constructor(id: FighterId) {
+  // Upgraded combat & feedback fields
+  public overdriveActive = false;
+  public overdriveTriggeredThisRound = false;
+  public wallSplatUsedInCombo = false;
+  public lastAttackerId: FighterId | null = null;
+  public specialStepCount = 0;
+  public blockHeldTime = 0;
+  public lastHitTakenTimer = 0;
+  public timeSinceDamaged = 0;
+  public strideDistance = 0;
+
+  constructor(id: FighterId, monsterKey?: MonsterKey) {
     this.id = id;
+    const key = monsterKey ?? (id === 'player' ? 'volt-lynx' : 'magma-rex');
+    this.monsterKey = key;
+    this.config = MONSTER_ROSTER[key];
+    this.maxHp = this.config.maxHp;
     this.resetForRound();
+  }
+
+  public setMonster(monsterKey: MonsterKey): void {
+    this.monsterKey = monsterKey;
+    this.config = MONSTER_ROSTER[monsterKey];
+    this.maxHp = this.config.maxHp;
+    this.resetForRound();
+  }
+
+  public getEffectiveParryWindow(): number {
+    return PARRY_WINDOW + this.config.parryWindowBonus;
   }
 
   public resetForRound(): void {
@@ -78,6 +111,7 @@ export class Fighter {
     this.vx = 0;
     this.vz = 0;
     this.facingAngle = this.id === 'player' ? Math.PI / 2 : -Math.PI / 2;
+    this.maxHp = this.config.maxHp;
     this.hp = this.maxHp;
     this.stamina = this.maxStamina;
     this.state = 'idle';
@@ -99,6 +133,15 @@ export class Fighter {
     this.staminaRegenDelay = 0;
     this.comboCount = 0;
     this.comboResetTimer = 0;
+    this.overdriveActive = false;
+    this.overdriveTriggeredThisRound = false;
+    this.wallSplatUsedInCombo = false;
+    this.lastAttackerId = null;
+    this.specialStepCount = 0;
+    this.blockHeldTime = 0;
+    this.lastHitTakenTimer = 0;
+    this.timeSinceDamaged = 0;
+    this.strideDistance = 0;
   }
 
   public resetForMatch(): void {
@@ -141,11 +184,31 @@ export class Fighter {
   }
 
   public addSpecial(amount: number): void {
-    this.special = Math.max(0, Math.min(this.maxSpecial, this.special + amount));
+    const mult = this.overdriveActive && amount > 0 ? OVERDRIVE_SPECIAL_MULT : 1;
+    this.special = Math.max(0, Math.min(this.maxSpecial, this.special + amount * mult));
   }
 
   public addStamina(amount: number): void {
     this.stamina = Math.max(0, Math.min(this.maxStamina, this.stamina + amount));
+  }
+
+  public checkOverdrive(events: CombatEvent[]): boolean {
+    if (
+      !this.overdriveTriggeredThisRound &&
+      this.hp > 0 &&
+      this.hp <= this.maxHp * OVERDRIVE_HP_THRESHOLD
+    ) {
+      this.overdriveActive = true;
+      this.overdriveTriggeredThisRound = true;
+      events.push({
+        type: 'overdrive',
+        fighter: this.id,
+        x: this.x,
+        z: this.z,
+      });
+      return true;
+    }
+    return false;
   }
 
   public startAttack(kind: AttackKind, windupOverride?: number): boolean {
@@ -164,6 +227,7 @@ export class Fighter {
     this.attackRecovery = spec.recovery;
     this.attackHasHit = false;
     this.comboChainQueued = false;
+    this.specialStepCount = 0;
 
     if (kind === 'light1') {
       this.state = 'light_attack';
@@ -185,7 +249,6 @@ export class Fighter {
     this.stateTimer = 0;
     this.stateDuration = this.attackWindup + this.attackActive + this.attackRecovery;
 
-    // Slight forward lunge momentum
     this.vx = this.getForwardX() * spec.lungeSpeed;
     this.vz = this.getForwardZ() * spec.lungeSpeed;
     return true;
@@ -213,12 +276,13 @@ export class Fighter {
     this.activeAttack = null;
     this.dashInvulnTimer = FIGHTER_DASH_INVULN;
     this.dashCooldown = FIGHTER_DASH_COOLDOWN;
-    this.vx = nx * FIGHTER_DASH_SPEED;
-    this.vz = nz * FIGHTER_DASH_SPEED;
+    const dashSpeed = FIGHTER_DASH_SPEED * this.config.dashSpeedMult;
+    this.vx = nx * dashSpeed;
+    this.vz = nz * dashSpeed;
     return true;
   }
 
-  public applyHitstun(duration: number, kbX: number, kbZ: number): void {
+  public applyHitstun(duration: number, kbX: number, kbZ: number, attackerId?: FighterId): void {
     this.state = 'hitstun';
     this.stateTimer = 0;
     this.stateDuration = duration;
@@ -228,6 +292,25 @@ export class Fighter {
     this.vx = kbX;
     this.vz = kbZ;
     this.hitFlashTimer = 0.12;
+    this.lastHitTakenTimer = 0.24;
+    this.timeSinceDamaged = 0;
+    if (attackerId) {
+      this.lastAttackerId = attackerId;
+    }
+  }
+
+  public applyWallSplat(kbX: number, kbZ: number): void {
+    this.state = 'wall_splat';
+    this.stateTimer = 0;
+    this.stateDuration = WALL_SPLAT_STUN;
+    this.activeAttack = null;
+    this.comboChainQueued = false;
+    this.comboStep = 0;
+    this.wallSplatUsedInCombo = true;
+    this.vx = kbX;
+    this.vz = kbZ;
+    this.hitFlashTimer = 0.16;
+    this.timeSinceDamaged = 0;
   }
 
   public applyGuardBreak(duration: number = 0.80, kbX: number = 0, kbZ: number = 0): void {
@@ -242,6 +325,7 @@ export class Fighter {
     this.vx = kbX;
     this.vz = kbZ;
     this.hitFlashTimer = 0.16;
+    this.timeSinceDamaged = 0;
   }
 
   public applyStagger(duration: number = 0.90, kbX: number = 0, kbZ: number = 0): void {
@@ -288,13 +372,14 @@ export class Fighter {
     heavyWindupOverride?: number,
     combatEnabled: boolean = true,
   ): void {
-    // Decrement auxiliary timers
     this.dashInvulnTimer = Math.max(0, this.dashInvulnTimer - dt);
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     this.parryWindowTimer = Math.max(0, this.parryWindowTimer - dt);
     this.parryCooldown = Math.max(0, this.parryCooldown - dt);
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     this.staminaRegenDelay = Math.max(0, this.staminaRegenDelay - dt);
+    this.lastHitTakenTimer = Math.max(0, this.lastHitTakenTimer - dt);
+    this.timeSinceDamaged += dt;
 
     if (this.comboResetTimer > 0) {
       this.comboResetTimer -= dt;
@@ -303,10 +388,24 @@ export class Fighter {
       }
     }
 
+    if (this.state === 'block') {
+      this.blockHeldTime += dt;
+    } else {
+      this.blockHeldTime = 0;
+    }
+
     // Regenerate stamina outside attack/dash/hitstun delay
-    if (this.staminaRegenDelay <= 0 && this.state !== 'ko' && this.state !== 'guard_broken') {
-      const rate = this.state === 'block' ? STAMINA_BLOCK_REGEN_PER_SEC : STAMINA_REGEN_PER_SEC;
-      this.stamina = Math.min(this.maxStamina, this.stamina + rate * dt);
+    if (
+      this.staminaRegenDelay <= 0 &&
+      this.state !== 'ko' &&
+      this.state !== 'guard_broken' &&
+      this.state !== 'wall_splat'
+    ) {
+      const baseRate = this.state === 'block' ? STAMINA_BLOCK_REGEN_PER_SEC : STAMINA_REGEN_PER_SEC;
+      this.stamina = Math.min(
+        this.maxStamina,
+        this.stamina + baseRate * this.config.staminaRegenMult * dt,
+      );
     }
 
     this.stateTimer += dt;
@@ -317,11 +416,32 @@ export class Fighter {
     }
 
     // Progress non-cancelable states
-    if (this.state === 'hitstun' || this.state === 'guard_broken' || this.state === 'staggered') {
+    if (
+      this.state === 'hitstun' ||
+      this.state === 'guard_broken' ||
+      this.state === 'staggered' ||
+      this.state === 'wall_splat'
+    ) {
+      if (
+        combatEnabled &&
+        this.state === 'hitstun' &&
+        input.blockJustPressed &&
+        this.lastHitTakenTimer > 0
+      ) {
+        this.lastHitTakenTimer = 0;
+        events.push({
+          type: 'parry_timing',
+          fighter: this.id,
+          timing: 'late',
+          x: this.x,
+          z: this.z,
+        });
+      }
       this.integrateVelocity(dt, 5.8, events);
       if (this.stateTimer >= this.stateDuration) {
         this.state = 'idle';
         this.stateTimer = 0;
+        this.wallSplatUsedInCombo = false;
       }
       return;
     }
@@ -341,7 +461,6 @@ export class Fighter {
       const prevElapsed = this.attackElapsed;
       this.attackElapsed += dt;
 
-      // Buffer next light combo hit during light1 or light2
       if (
         combatEnabled &&
         this.state === 'light_attack' &&
@@ -352,21 +471,29 @@ export class Fighter {
         this.comboChainQueued = true;
       }
 
-      // Emit special unleash burst right when active window opens
+      // Special unleash trigger right when windup finishes
       if (
         this.activeAttack === 'special' &&
         prevElapsed < this.attackWindup &&
         this.attackElapsed >= this.attackWindup
       ) {
+        if (this.monsterKey === 'aegis-golem') {
+          this.hp = Math.min(this.maxHp, this.hp + 12);
+        }
         events.push({
           type: 'special_unleash',
           attacker: this.id,
+          monsterKey: this.monsterKey,
           x: this.x,
           z: this.z,
         });
       }
 
-      // Allow early combo transition for snappy 3-hit chain feel
+      // Per-monster multi-step signature special logic
+      if (this.activeAttack === 'special' && this.isAttackActive()) {
+        this.stepSignatureSpecial(opponentX, opponentZ, events);
+      }
+
       const inEarlyChainWindow =
         this.state === 'light_attack' &&
         this.comboChainQueued &&
@@ -458,14 +585,25 @@ export class Fighter {
 
       if (input.blockHeld) {
         if (this.state !== 'block') {
+          if (this.lastHitTakenTimer > 0) {
+            this.lastHitTakenTimer = 0;
+            events.push({
+              type: 'parry_timing',
+              fighter: this.id,
+              timing: 'late',
+              x: this.x,
+              z: this.z,
+            });
+          }
           this.state = 'block';
           this.stateTimer = 0;
+          this.blockHeldTime = 0;
           if (this.parryCooldown <= 0) {
-            this.parryWindowTimer = PARRY_WINDOW;
+            this.parryWindowTimer = this.getEffectiveParryWindow();
             this.parryCooldown = PARRY_COOLDOWN;
           }
         } else if (input.blockJustPressed && this.parryCooldown <= 0) {
-          this.parryWindowTimer = PARRY_WINDOW;
+          this.parryWindowTimer = this.getEffectiveParryWindow();
           this.parryCooldown = PARRY_COOLDOWN;
         }
       } else if (this.state === 'block') {
@@ -476,7 +614,9 @@ export class Fighter {
 
     // Horizontal movement
     const moveMag = Math.hypot(input.moveX, input.moveZ);
-    const speed = this.state === 'block' ? FIGHTER_BLOCK_MOVE_SPEED : FIGHTER_MOVE_SPEED;
+    const speed =
+      (this.state === 'block' ? FIGHTER_BLOCK_MOVE_SPEED : FIGHTER_MOVE_SPEED) *
+      this.config.moveSpeedMult;
     const targetVx = moveMag > 0.05 ? input.moveX * speed : 0;
     const targetVz = moveMag > 0.05 ? input.moveZ * speed : 0;
     const blend = Math.min(1, dt * 14);
@@ -485,11 +625,90 @@ export class Fighter {
 
     if (this.state !== 'block') {
       this.state = moveMag > 0.08 ? 'move' : 'idle';
+      if (this.state === 'move') {
+        this.strideDistance += Math.hypot(this.vx, this.vz) * dt;
+      }
     }
 
-    // Smoothly track opponent while neutral
     this.faceTowards(opponentX, opponentZ, dt * 10);
     this.integrateVelocity(dt, 0, events);
+  }
+
+  private stepSignatureSpecial(
+    opponentX: number,
+    opponentZ: number,
+    events: CombatEvent[],
+  ): void {
+    const activeT = this.attackElapsed - this.attackWindup;
+
+    if (this.monsterKey === 'volt-lynx') {
+      // Plasma Blink Barrage: 3 rapid blink-slashes toward opponent
+      const interval = 0.16;
+      const expectedStep = Math.min(3, Math.floor(activeT / interval) + 1);
+      if (expectedStep > this.specialStepCount) {
+        this.specialStepCount = expectedStep;
+        this.attackHasHit = false;
+        const dx = opponentX - this.x;
+        const dz = opponentZ - this.z;
+        const dist = Math.hypot(dx, dz);
+        const nx = dist > 1e-4 ? dx / dist : this.getForwardX();
+        const nz = dist > 1e-4 ? dz / dist : this.getForwardZ();
+        const blinkDist = Math.max(0.24, Math.min(dist - 0.18, 0.34));
+        if (dist > 0.28) {
+          this.x += nx * blinkDist;
+          this.z += nz * blinkDist;
+          const maxD = ARENA_RADIUS - this.radius;
+          const cd = Math.hypot(this.x, this.z);
+          if (cd > maxD && cd > 1e-6) {
+            this.x = (this.x / cd) * maxD;
+            this.z = (this.z / cd) * maxD;
+          }
+        }
+        this.faceTowards(opponentX, opponentZ, 1);
+        events.push({
+          type: 'special_strike',
+          attacker: this.id,
+          monsterKey: 'volt-lynx',
+          step: expectedStep,
+          x: this.x,
+          z: this.z,
+        });
+      }
+    } else if (this.monsterKey === 'magma-rex') {
+      // Magma Geyser Wave: spawn 3 sequential tracking eruptions toward opponent
+      const interval = 0.16;
+      const expectedStep = Math.min(3, Math.floor(activeT / interval) + 1);
+      if (expectedStep > this.specialStepCount) {
+        this.specialStepCount = expectedStep;
+        events.push({
+          type: 'special_strike',
+          attacker: this.id,
+          monsterKey: 'magma-rex',
+          step: expectedStep,
+          x: opponentX,
+          z: opponentZ,
+        });
+      }
+    } else if (this.monsterKey === 'zephyr-mantis') {
+      // Cyclone Vortex: 3 rapid advancing multi-hit scythe spins
+      const interval = 0.14;
+      const expectedStep = Math.min(3, Math.floor(activeT / interval) + 1);
+      if (expectedStep > this.specialStepCount) {
+        this.specialStepCount = expectedStep;
+        this.attackHasHit = false;
+        this.faceTowards(opponentX, opponentZ, 0.85);
+        this.vx = this.getForwardX() * 0.92;
+        this.vz = this.getForwardZ() * 0.92;
+        events.push({
+          type: 'special_strike',
+          attacker: this.id,
+          monsterKey: 'zephyr-mantis',
+          step: expectedStep,
+          x: this.x,
+          z: this.z,
+        });
+      }
+    }
   }
 
   private integrateVelocity(dt: number, dragRate: number, events: CombatEvent[]): void {
@@ -502,7 +721,7 @@ export class Fighter {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
 
-    // Circular arena boundary clamping
+    // Circular arena boundary clamping + Wall-Splat trigger on hard knockbacks
     const maxDist = ARENA_RADIUS - this.radius;
     const dist = Math.hypot(this.x, this.z);
     if (dist > maxDist && dist > 1e-6) {
@@ -513,8 +732,25 @@ export class Fighter {
 
       const outwardVel = this.vx * nx + this.vz * nz;
       if (outwardVel > 0) {
+        const angle = Math.atan2(this.z, this.x);
+        if (
+          this.state === 'hitstun' &&
+          !this.wallSplatUsedInCombo &&
+          outwardVel >= WALL_SPLAT_VELOCITY
+        ) {
+          this.applyWallSplat(-nx * 0.62, -nz * 0.62);
+          events.push({
+            type: 'wall_splat',
+            attacker: this.lastAttackerId ?? (this.id === 'player' ? 'ai' : 'player'),
+            defender: this.id,
+            angle,
+            x: nx * ARENA_RADIUS,
+            z: nz * ARENA_RADIUS,
+          });
+          return;
+        }
+
         if (outwardVel > 0.65) {
-          const angle = Math.atan2(this.z, this.x);
           events.push({
             type: 'wall_bounce',
             fighter: this.id,
@@ -523,7 +759,6 @@ export class Fighter {
             z: nz * ARENA_RADIUS,
           });
         }
-        // Bounce slightly back into the ring
         this.vx -= nx * outwardVel * 1.35;
         this.vz -= nz * outwardVel * 1.35;
       }

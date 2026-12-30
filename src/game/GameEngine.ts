@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Arena } from '../scene/Arena';
+import { Arena, clampArenaScale } from '../scene/Arena';
+import { PlacementController } from '../scene/PlacementController';
 import { VfxSystem } from '../scene/VfxSystem';
 import { MonsterRig } from '../entities/MonsterMesh';
 import { SpatialAudioEngine } from '../audio/SpatialAudioEngine';
+import { AdaptiveMusicEngine } from '../audio/AdaptiveMusicEngine';
 import { InputManager } from '../input/InputManager';
 import { FloatingHud } from '../ui/FloatingHud';
+import { MONSTER_ROSTER, getArcadeOpponents } from './roster';
+import type { MonsterKey } from './roster';
 import { Fighter } from './Fighter';
-import { stepCombat } from './CombatSystem';
+import { collectActiveDangerZones, stepCombat } from './CombatSystem';
 import { AIOpponent } from './AIOpponent';
 import {
   ARENA_DEFAULT_DISTANCE,
@@ -16,10 +20,22 @@ import {
   ROUND_DURATION,
   createEmptyInput,
 } from './types';
-import type { CombatEvent, MatchPhase, RoundBannerState } from './types';
+import type {
+  CombatEvent,
+  DojoStats,
+  GameMode,
+  MatchPhase,
+  RoundBannerState,
+  SpecialHazard,
+  TrainingDummyBehavior,
+} from './types';
 
 export interface HudSnapshot {
   phase: MatchPhase;
+  mode: GameMode;
+  playerMonsterKey: MonsterKey;
+  aiMonsterKey: MonsterKey;
+  arcadeStage: number;
   roundNumber: number;
   playerRounds: number;
   aiRounds: number;
@@ -28,16 +44,26 @@ export interface HudSnapshot {
   playerStamina: number;
   playerSpecial: number;
   playerCombo: number;
+  arenaScale: number;
+  placementActive: boolean;
+  placementHitLocked: boolean;
   xrActive: boolean;
   muted: boolean;
+  musicMuted: boolean;
   gamepadConnected: boolean;
   gamepadLabel: string;
+  dojoDummyBehavior: TrainingDummyBehavior;
+  parryStreak: number;
+  maxCombo: number;
 }
 
 export interface GameEngineCallbacks {
   onStateChange?: (snapshot: HudSnapshot) => void;
   onXRSessionChange?: (active: boolean, hasDomOverlay: boolean) => void;
+  onNotice?: (message: string) => void;
 }
+
+const DUMMY_ORDER: TrainingDummyBehavior[] = ['heavy_telegraphs', 'sparring', 'passive'];
 
 export class GameEngine {
   private readonly container: HTMLElement;
@@ -49,16 +75,32 @@ export class GameEngine {
   private readonly controls: OrbitControls;
 
   private readonly arena: Arena;
+  private readonly placement: PlacementController;
   private readonly vfx: VfxSystem;
   private readonly floatingHud: FloatingHud;
-  private readonly playerRig: MonsterRig;
-  private readonly aiRig: MonsterRig;
+  private playerRig: MonsterRig;
+  private aiRig: MonsterRig;
   private readonly audio: SpatialAudioEngine;
+  private readonly music = new AdaptiveMusicEngine();
   private readonly inputManager = new InputManager();
 
-  private readonly player = new Fighter('player');
-  private readonly ai = new Fighter('ai');
+  private playerMonsterKey: MonsterKey = 'volt-lynx';
+  private aiMonsterKey: MonsterKey = 'magma-rex';
+  private readonly player: Fighter;
+  private readonly ai: Fighter;
   private readonly aiBrain = new AIOpponent();
+
+  private mode: GameMode = 'duel';
+  private arcadeStage = 1;
+  private arcadeOpponents: MonsterKey[] = getArcadeOpponents('volt-lynx');
+  private dojoStats: DojoStats = {
+    parryStreak: 0,
+    maxCombo: 0,
+    lastTiming: null,
+    dummyBehavior: 'heavy_telegraphs',
+  };
+
+  private readonly hazards: SpecialHazard[] = [];
 
   private phase: MatchPhase = 'title';
   private roundNumber = 1;
@@ -67,6 +109,9 @@ export class GameEngine {
   private hitStopTimer = 0;
   private koSlowMoTimer = 0;
   private elapsedTime = 0;
+  private damageSparkTimer = 0;
+  private lastPlayerStrideMark = 0;
+  private lastAiStrideMark = 0;
   private banner: RoundBannerState | null = null;
 
   private xrSession: XRSession | null = null;
@@ -77,7 +122,6 @@ export class GameEngine {
   private lastTimestamp = 0;
   private uiNotifyTimer = 0;
 
-  // Scratch vectors/quaternions for XR animation loop
   private readonly tmpCamPos = new THREE.Vector3();
   private readonly tmpCamQuat = new THREE.Quaternion();
   private readonly tmpCamForward = new THREE.Vector3();
@@ -95,7 +139,6 @@ export class GameEngine {
     this.camera = new THREE.PerspectiveCamera(48, width / height, 0.05, 30);
     this.camera.position.set(0, 1.56, 0.42);
 
-    // Pure transparent framebuffer for optical see-through Micro-OLED lenses
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
@@ -112,17 +155,15 @@ export class GameEngine {
 
     container.appendChild(this.renderer.domElement);
 
-    // Desktop orbit-camera fallback
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, ARENA_DEFAULT_HEIGHT + 0.09, -ARENA_DEFAULT_DISTANCE);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.485;
     this.controls.minDistance = 0.72;
-    this.controls.maxDistance = 3.8;
+    this.controls.maxDistance = 4.6;
     this.controls.update();
 
-    // Bright studio lighting optimized for high-contrast emissive readability
     const hemiLight = new THREE.HemisphereLight(0xe6fbff, 0x8cb8e0, 1.55);
     this.scene.add(hemiLight);
 
@@ -134,9 +175,10 @@ export class GameEngine {
     fillLight.position.set(-2.0, 1.8, 1.4);
     this.scene.add(fillLight);
 
-    // Holographic Arena, Monsters, VFX, Floating Back-Edge HUD
     this.arena = new Arena();
     this.scene.add(this.arena.group);
+
+    this.placement = new PlacementController(this.scene);
 
     this.vfx = new VfxSystem();
     this.arena.group.add(this.vfx.group);
@@ -144,13 +186,15 @@ export class GameEngine {
     this.floatingHud = new FloatingHud();
     this.arena.group.add(this.floatingHud.mesh);
 
-    this.playerRig = new MonsterRig('player', this.arena.group);
+    this.player = new Fighter('player', this.playerMonsterKey);
+    this.ai = new Fighter('ai', this.aiMonsterKey);
+
+    this.playerRig = new MonsterRig('player', this.playerMonsterKey, this.arena.group);
     this.arena.group.add(this.playerRig.root);
 
-    this.aiRig = new MonsterRig('ai', this.arena.group);
+    this.aiRig = new MonsterRig('ai', this.aiMonsterKey, this.arena.group);
     this.arena.group.add(this.aiRig.root);
 
-    // Spatial PositionalAudio bound to camera & both monster rigs
     this.audio = new SpatialAudioEngine(
       this.camera,
       this.playerRig.audioAnchor,
@@ -158,14 +202,19 @@ export class GameEngine {
       this.arena.group,
     );
 
-    // Sync initial visual poses
     this.playerRig.syncFromFighter(this.player, 0, 0);
     this.aiRig.syncFromFighter(this.ai, 0, 0);
-    this.floatingHud.update(0.016, this.player, this.ai, 1, ROUND_DURATION, this.phase, {
-      text: 'READY TO DUEL',
-      color: '#00f5ff',
-      timer: 99,
-    });
+    this.updateTitleBanner();
+    this.floatingHud.update(
+      0.016,
+      this.player,
+      this.ai,
+      1,
+      ROUND_DURATION,
+      this.phase,
+      this.banner,
+      this.getHudContext(),
+    );
 
     this.onResizeBound = () => this.handleResize();
     window.addEventListener('resize', this.onResizeBound);
@@ -179,11 +228,119 @@ export class GameEngine {
     this.renderer.setAnimationLoop(null);
     window.removeEventListener('resize', this.onResizeBound);
     this.inputManager.dispose();
+    this.music.dispose();
+    this.playerRig.dispose();
+    this.aiRig.dispose();
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
+  }
+
+  private ensureAudioUnlocked(): void {
+    this.audio.unlock();
+    const ctx = this.audio.getContext();
+    if (ctx) {
+      this.music.start(ctx);
+    }
+  }
+
+  private getHudContext() {
+    const status = this.placement.getStatus();
+    return {
+      playerConfig: MONSTER_ROSTER[this.playerMonsterKey],
+      aiConfig: MONSTER_ROSTER[this.aiMonsterKey],
+      mode: this.mode,
+      arcadeStage: this.arcadeStage,
+      dojoStats: this.dojoStats,
+      placementActive: status.active,
+      placementScale: status.scale,
+      placementHitLocked: status.hasValidHit,
+    };
+  }
+
+  private updateTitleBanner(): void {
+    const pName = MONSTER_ROSTER[this.playerMonsterKey].name;
+    const aName = MONSTER_ROSTER[this.aiMonsterKey].name;
+    this.banner = {
+      text: `${pName} vs ${aName}`,
+      color: MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss,
+      timer: 99,
+    };
+  }
+
+  private swapMonsterRigs(): void {
+    this.playerRig.dispose();
+    this.aiRig.dispose();
+    this.playerRig = new MonsterRig('player', this.playerMonsterKey, this.arena.group);
+    this.arena.group.add(this.playerRig.root);
+    this.aiRig = new MonsterRig('ai', this.aiMonsterKey, this.arena.group);
+    this.arena.group.add(this.aiRig.root);
+    this.audio.reattachEntityAnchors(this.playerRig.audioAnchor, this.aiRig.audioAnchor);
+    this.playerRig.syncFromFighter(this.player, 0, this.elapsedTime);
+    this.aiRig.syncFromFighter(this.ai, 0, this.elapsedTime);
+  }
+
+  public setPlayerMonster(key: MonsterKey): void {
+    this.ensureAudioUnlocked();
+    if (this.playerMonsterKey === key) return;
+    this.playerMonsterKey = key;
+    this.player.setMonster(key);
+
+    // Choose a distinct opponent automatically in Quick Duel / Dojo
+    this.arcadeOpponents = getArcadeOpponents(key);
+    if (this.aiMonsterKey === key) {
+      this.aiMonsterKey = this.arcadeOpponents[0];
+      this.ai.setMonster(this.aiMonsterKey);
+    }
+
+    this.swapMonsterRigs();
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+    this.updateTitleBanner();
+
+    const heavy = MONSTER_ROSTER[key].heavyFootstep;
+    this.audio.play(heavy ? 'roarAI' : 'roarPlayer', 'player', 0.58);
+    this.vfx.spawnShockwave(this.player.x, 0.03, this.player.z, MONSTER_ROSTER[key].palette.rimHex, 0.3, 1.8, 0.34);
+    this.emitSnapshot();
+  }
+
+  public setGameMode(mode: GameMode): void {
+    this.mode = mode;
+    if (mode === 'arcade') {
+      this.arcadeStage = 1;
+      this.arcadeOpponents = getArcadeOpponents(this.playerMonsterKey);
+      this.aiMonsterKey = this.arcadeOpponents[0];
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    } else if (this.aiMonsterKey === this.playerMonsterKey) {
+      this.aiMonsterKey = getArcadeOpponents(this.playerMonsterKey)[2];
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    }
+    this.updateTitleBanner();
+    this.emitSnapshot();
+  }
+
+  public cycleDojoDummy(): void {
+    const idx = DUMMY_ORDER.indexOf(this.dojoStats.dummyBehavior);
+    this.dojoStats.dummyBehavior = DUMMY_ORDER[(idx + 1) % DUMMY_ORDER.length];
+    this.callbacks.onNotice?.(`Dojo Dummy: ${this.formatDummyLabel(this.dojoStats.dummyBehavior)}`);
+    this.emitSnapshot();
+  }
+
+  public fillDojoSpecial(): void {
+    if (this.mode !== 'training') return;
+    this.player.special = this.player.maxSpecial;
+    this.audio.play('overdrive', 'player', 0.55);
+    this.vfx.spawnShockwave(this.player.x, 0.03, this.player.z, 0xffe44d, 0.3, 1.8, 0.3);
+    this.emitSnapshot();
+  }
+
+  private formatDummyLabel(b: TrainingDummyBehavior): string {
+    if (b === 'heavy_telegraphs') return 'Heavy Telegraphs';
+    if (b === 'sparring') return 'Sparring AI';
+    return 'Passive Lab';
   }
 
   public async checkXRSupport(): Promise<boolean> {
@@ -197,29 +354,36 @@ export class GameEngine {
 
   public async enterAR(domOverlayRoot?: HTMLElement): Promise<boolean> {
     if (!navigator.xr) return false;
-    this.audio.unlock();
+    this.ensureAudioUnlocked();
 
     let session: XRSession | null = null;
     let overlaySupported = false;
 
-    if (domOverlayRoot) {
+    const tryRequest = async (withOverlay: boolean): Promise<XRSession | null> => {
       try {
-        session = await navigator.xr.requestSession('immersive-ar', {
+        const init: XRSessionInit = {
           requiredFeatures: ['local-floor'],
-          optionalFeatures: ['dom-overlay'],
-          domOverlay: { root: domOverlayRoot },
-        });
-        overlaySupported = true;
+          optionalFeatures: withOverlay ? ['hit-test', 'anchors', 'dom-overlay'] : ['hit-test', 'anchors'],
+          ...(withOverlay && domOverlayRoot ? { domOverlay: { root: domOverlayRoot } } : {}),
+        };
+        return await navigator.xr!.requestSession('immersive-ar', init);
       } catch {
-        // Retry cleanly without dom-overlay if browser rejects it
+        return null;
       }
-    }
+    };
 
+    if (domOverlayRoot) {
+      session = await tryRequest(true);
+      if (session) overlaySupported = true;
+    }
     if (!session) {
+      session = await tryRequest(false);
+    }
+    if (!session) {
+      // Bare minimum fallback if browser rejects optional hit-test/anchors
       session = await navigator.xr.requestSession('immersive-ar', {
         requiredFeatures: ['local-floor'],
       });
-      overlaySupported = false;
     }
 
     this.xrSession = session;
@@ -234,6 +398,7 @@ export class GameEngine {
     });
 
     await this.renderer.xr.setSession(session);
+    void this.placement.onXRSessionStart(session);
     this.callbacks.onXRSessionChange?.(true, overlaySupported);
 
     if (this.phase === 'title') {
@@ -250,15 +415,19 @@ export class GameEngine {
   }
 
   private handleXRSessionEnd(): void {
+    this.placement.onXRSessionEnd();
     this.xrSession = null;
     this.xrActive = false;
     this.hasDomOverlay = false;
     this.pendingXRRecenterFrames = 0;
     document.body.classList.remove('xr-active');
 
-    // Restore desktop camera & arena placement
-    this.arena.group.position.set(0, ARENA_DEFAULT_HEIGHT, -ARENA_DEFAULT_DISTANCE);
-    this.arena.group.rotation.set(0, 0, 0);
+    this.arena.setScale(1.0);
+    this.audio.setArenaScale(1.0);
+    this.arena.setAnchorPose(
+      new THREE.Vector3(0, ARENA_DEFAULT_HEIGHT, -ARENA_DEFAULT_DISTANCE),
+      0,
+    );
     this.camera.position.set(0, 1.56, 0.42);
     this.controls.target.set(0, ARENA_DEFAULT_HEIGHT + 0.09, -ARENA_DEFAULT_DISTANCE);
     this.controls.enabled = true;
@@ -269,13 +438,35 @@ export class GameEngine {
   }
 
   public startMatch(): void {
-    this.audio.unlock();
+    this.ensureAudioUnlocked();
+    this.hazards.length = 0;
+    this.dojoStats.parryStreak = 0;
+    this.dojoStats.maxCombo = 0;
+    this.dojoStats.lastTiming = null;
+
+    if (this.mode === 'arcade') {
+      this.arcadeStage = 1;
+      this.arcadeOpponents = getArcadeOpponents(this.playerMonsterKey);
+      this.aiMonsterKey = this.arcadeOpponents[0];
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    }
+
     this.player.resetForMatch();
     this.ai.resetForMatch();
     this.aiBrain.reset();
-    this.floatingHud.resetTrails();
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.roundNumber = 1;
-    this.beginRoundIntro();
+
+    if (this.mode === 'training') {
+      this.phase = 'fighting';
+      this.roundTimeLeft = ROUND_DURATION;
+      this.setBanner('PARRY DOJO', '#28ff9c', 1.4);
+      this.audio.play('roundBell', 'arena', 0.6);
+      this.music.setIntensity(0);
+    } else {
+      this.beginRoundIntro();
+    }
     this.emitSnapshot();
   }
 
@@ -283,8 +474,85 @@ export class GameEngine {
     this.startMatch();
   }
 
+  public returnToMenu(): void {
+    this.placement.cancelPlacement();
+    this.hazards.length = 0;
+    this.arena.setDangerZones([]);
+    this.phase = 'title';
+    this.player.resetForMatch();
+    this.ai.resetForMatch();
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+    this.updateTitleBanner();
+    this.music.setIntensity(0);
+    this.emitSnapshot();
+  }
+
+  public togglePlacementMode(): void {
+    this.ensureAudioUnlocked();
+    if (this.placement.isActive()) {
+      this.placement.cancelPlacement();
+    } else {
+      this.placement.enterPlacement(this.arena);
+    }
+    this.emitSnapshot();
+  }
+
+  public confirmPlacement(): void {
+    if (!this.placement.isActive()) return;
+    const lockedToSurface = this.placement.confirmPlacement(this.arena);
+    this.audio.setArenaScale(this.arena.getScale());
+    this.audio.play('placeLock', 'arena', 0.78);
+    this.vfx.spawnCallout(
+      lockedToSurface ? 'TABLE LOCKED!' : 'ARENA LOCKED',
+      0,
+      0.38,
+      0,
+      '#56ffc0',
+      0.9,
+    );
+    this.inputManager.rumble(0.25, 0.45, 110);
+    this.emitSnapshot();
+  }
+
+  public cancelPlacement(): void {
+    this.placement.cancelPlacement();
+    this.emitSnapshot();
+  }
+
+  public adjustScale(delta: number): void {
+    if (this.placement.isActive()) {
+      this.placement.adjustPreviewScale(delta);
+    } else {
+      const next = this.arena.setScale(this.arena.getScale() + delta);
+      this.audio.setArenaScale(next);
+    }
+    this.emitSnapshot();
+  }
+
+  public setScalePreset(scale: number): void {
+    const clamped = clampArenaScale(scale);
+    if (this.placement.isActive()) {
+      this.placement.setPreviewScale(clamped);
+    } else {
+      this.arena.setScale(clamped);
+      this.audio.setArenaScale(clamped);
+      this.arena.triggerCalibrationPulse();
+    }
+    this.emitSnapshot();
+  }
+
+  public rotateArenaYaw(deltaRad: number): void {
+    if (this.placement.isActive()) {
+      this.placement.rotatePreviewYaw(deltaRad);
+    } else {
+      this.arena.rotateYaw(deltaRad);
+    }
+  }
+
   public recenterArena(): void {
-    this.audio.unlock();
+    this.ensureAudioUnlocked();
+    this.placement.clearAnchor();
+    this.placement.cancelPlacement();
     const activeCam = this.getActiveCamera();
     activeCam.updateMatrixWorld(true);
     activeCam.getWorldPosition(this.tmpCamPos);
@@ -294,6 +562,7 @@ export class GameEngine {
     this.vfx.spawnCallout('RECENTERED', 0, 0.36, 0, '#6efcff', 0.85);
     this.audio.play('recenter', 'arena', 0.72);
     this.inputManager.rumble(0.15, 0.3, 90);
+    this.emitSnapshot();
   }
 
   public setMuted(muted: boolean): void {
@@ -307,10 +576,23 @@ export class GameEngine {
     return next;
   }
 
+  public toggleMusicMute(): boolean {
+    this.ensureAudioUnlocked();
+    const next = !this.music.isMuted();
+    this.music.setMuted(next);
+    this.emitSnapshot();
+    return next;
+  }
+
   public getSnapshot(): HudSnapshot {
     const gp = this.inputManager.getGamepadStatus();
+    const pStatus = this.placement.getStatus();
     return {
       phase: this.phase,
+      mode: this.mode,
+      playerMonsterKey: this.playerMonsterKey,
+      aiMonsterKey: this.aiMonsterKey,
+      arcadeStage: this.arcadeStage,
       roundNumber: this.roundNumber,
       playerRounds: this.player.roundsWon,
       aiRounds: this.ai.roundsWon,
@@ -319,26 +601,41 @@ export class GameEngine {
       playerStamina: Math.round(this.player.stamina),
       playerSpecial: Math.round(this.player.special),
       playerCombo: this.player.comboCount,
+      arenaScale: this.arena.getScale(),
+      placementActive: pStatus.active,
+      placementHitLocked: pStatus.hasValidHit,
       xrActive: this.xrActive,
       muted: this.audio.isMuted(),
+      musicMuted: this.music.isMuted(),
       gamepadConnected: gp.connected,
       gamepadLabel: gp.label,
+      dojoDummyBehavior: this.dojoStats.dummyBehavior,
+      parryStreak: this.dojoStats.parryStreak,
+      maxCombo: this.dojoStats.maxCombo,
     };
   }
 
   private beginRoundIntro(): void {
+    this.hazards.length = 0;
+    this.arena.setDangerZones([]);
     this.phase = 'round_intro';
     this.phaseTimer = 1.7;
     this.roundTimeLeft = ROUND_DURATION;
     this.hitStopTimer = 0;
     this.koSlowMoTimer = 0;
+    this.lastPlayerStrideMark = 0;
+    this.lastAiStrideMark = 0;
     this.player.resetForRound();
     this.ai.resetForRound();
     this.aiBrain.reset();
-    this.floatingHud.resetTrails();
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.inputManager.consumeBuffers();
 
-    this.setBanner(`ROUND ${this.roundNumber}`, this.roundNumber === 3 ? '#ffd147' : '#00f5ff', 1.2);
+    const label =
+      this.mode === 'arcade' && this.roundNumber === 1
+        ? `STAGE ${this.arcadeStage} · ROUND 1`
+        : `ROUND ${this.roundNumber}`;
+    this.setBanner(label, this.roundNumber === 3 || this.arcadeStage === 3 ? '#ffd147' : '#00f5ff', 1.2);
     this.audio.play('roundBell', 'arena', 0.78);
     if (this.roundNumber === 1) {
       this.audio.play('roarPlayer', 'player', 0.55);
@@ -364,7 +661,7 @@ export class GameEngine {
     this.renderer.setSize(width, height);
   }
 
-  private tick(timestamp: number, _xrFrame?: XRFrame): void {
+  private tick(timestamp: number, xrFrame?: XRFrame): void {
     if (this.lastTimestamp === 0) {
       this.lastTimestamp = timestamp;
     }
@@ -376,7 +673,6 @@ export class GameEngine {
       this.controls.update();
     }
 
-    // Auto-recenter arena cleanly once XR head pose stabilizes
     if (this.xrActive && this.pendingXRRecenterFrames > 0) {
       this.pendingXRRecenterFrames -= 1;
       if (this.pendingXRRecenterFrames === 0) {
@@ -384,29 +680,52 @@ export class GameEngine {
       }
     }
 
-    // Poll Gamepad API + Keyboard inside XR animation loop
     const activeCam = this.getActiveCamera();
     activeCam.getWorldQuaternion(this.tmpCamQuat);
     this.arena.group.getWorldQuaternion(this.tmpArenaQuat);
-    const pollResult = this.inputManager.poll(rawDt, this.tmpCamQuat, this.tmpArenaQuat);
+    const pollResult = this.inputManager.poll(
+      rawDt,
+      this.tmpCamQuat,
+      this.tmpArenaQuat,
+      this.placement.isActive(),
+    );
 
-    if (pollResult.muteToggled) {
-      this.toggleMute();
+    if (pollResult.muteToggled) this.toggleMute();
+    if (pollResult.musicMuteToggled) this.toggleMusicMute();
+    if (pollResult.placeModeToggled) this.togglePlacementMode();
+    if (pollResult.dummyCyclePressed && this.mode === 'training') this.cycleDojoDummy();
+
+    if (pollResult.scaleDelta !== 0) {
+      this.adjustScale(pollResult.scaleDelta);
     }
-    if (pollResult.recenterRequested) {
-      this.recenterArena();
+    if (pollResult.yawDelta !== 0) {
+      this.rotateArenaYaw(pollResult.yawDelta);
     }
-    if (pollResult.restartRequested) {
-      this.restartMatch();
-    } else if (pollResult.startTapped) {
-      if (this.phase === 'title' || this.phase === 'match_end') {
-        this.restartMatch();
-      } else {
+
+    if (this.placement.isActive()) {
+      if (pollResult.confirmPressed) {
+        this.confirmPlacement();
+      } else if (pollResult.cancelPressed) {
+        this.cancelPlacement();
+      }
+    } else {
+      if (pollResult.recenterRequested) {
         this.recenterArena();
+      }
+      if (pollResult.restartRequested) {
+        this.restartMatch();
+      } else if (pollResult.startTapped) {
+        if (this.phase === 'title' || this.phase === 'match_end') {
+          this.restartMatch();
+        } else {
+          this.recenterArena();
+        }
       }
     }
 
-    // Update banner countdown
+    const xrRefSpace = this.xrActive ? (this.renderer.xr.getReferenceSpace() ?? null) : null;
+    this.placement.update(xrFrame, xrRefSpace, activeCam, this.arena, this.xrActive, rawDt);
+
     if (this.banner) {
       this.banner.timer -= rawDt;
       if (this.banner.timer <= 0 && this.phase === 'fighting') {
@@ -414,7 +733,21 @@ export class GameEngine {
       }
     }
 
-    // Hit-stop freeze frames & KO slow-motion juice
+    // Update adaptive synth music intensity
+    if (this.phase === 'title' || this.mode === 'training') {
+      this.music.setIntensity(0);
+    } else if (
+      this.roundNumber >= 3 ||
+      this.player.overdriveActive ||
+      this.ai.overdriveActive ||
+      (this.mode === 'arcade' && this.arcadeStage === 3)
+    ) {
+      this.music.setIntensity(2);
+    } else {
+      this.music.setIntensity(1);
+    }
+
+    // Hit-stop freeze frames
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
       this.arena.update(rawDt);
@@ -427,6 +760,7 @@ export class GameEngine {
         this.roundTimeLeft,
         this.phase,
         this.banner,
+        this.getHudContext(),
       );
       this.renderer.render(this.scene, this.camera);
       return;
@@ -438,19 +772,22 @@ export class GameEngine {
       simDt *= 0.35;
     }
 
-    // Phase state machine
+    // Freeze fighter actions while user is repositioning the arena
+    const pauseFight = this.placement.isActive();
+
     if (this.phase === 'title') {
       const idleInput = createEmptyInput();
       const events: CombatEvent[] = [];
       this.player.update(simDt, idleInput, this.ai.x, this.ai.z, events, undefined, false);
       this.ai.update(simDt, idleInput, this.player.x, this.player.z, events, undefined, false);
-      this.banner = { text: 'VOLT-LYNX vs MAGMA-REX', color: '#00f5ff', timer: 99 };
+      this.arena.setDangerZones([]);
     } else if (this.phase === 'round_intro') {
-      this.phaseTimer -= rawDt;
+      if (!pauseFight) this.phaseTimer -= rawDt;
       const idleInput = createEmptyInput();
       const events: CombatEvent[] = [];
       this.player.update(simDt, idleInput, this.ai.x, this.ai.z, events, undefined, false);
       this.ai.update(simDt, idleInput, this.player.x, this.player.z, events, undefined, false);
+      this.arena.setDangerZones([]);
       if (this.phaseTimer <= 0.45 && this.banner?.text !== 'FIGHT!') {
         this.setBanner('FIGHT!', '#ffe44d', 0.85);
       }
@@ -458,50 +795,84 @@ export class GameEngine {
         this.phase = 'fighting';
       }
     } else if (this.phase === 'fighting') {
-      this.roundTimeLeft = Math.max(0, this.roundTimeLeft - simDt);
+      if (!pauseFight) {
+        if (this.mode !== 'training') {
+          this.roundTimeLeft = Math.max(0, this.roundTimeLeft - simDt);
+        }
 
-      const aiInput = this.aiBrain.think(this.ai, this.player, this.roundNumber, simDt);
-      const result = stepCombat(
-        this.player,
-        this.ai,
-        pollResult.fighterInput,
-        aiInput,
-        simDt,
-        this.aiBrain.getHeavyWindupForRound(this.roundNumber),
-        true,
-      );
+        const stageMult = this.mode === 'arcade' ? 0.90 + (this.arcadeStage - 1) * 0.14 : 1.0;
+        const aiInput =
+          this.mode === 'training'
+            ? this.aiBrain.thinkTraining(this.ai, this.player, this.dojoStats.dummyBehavior, simDt)
+            : this.aiBrain.think(this.ai, this.player, this.roundNumber, simDt, stageMult);
 
-      if (result.hitStop > 0) {
-        this.hitStopTimer = result.hitStop;
-      }
+        const result = stepCombat(
+          this.player,
+          this.ai,
+          pollResult.fighterInput,
+          aiInput,
+          simDt,
+          this.mode === 'training' ? 0.56 : this.aiBrain.getHeavyWindupForRound(this.roundNumber),
+          true,
+          { mode: this.mode, hazards: this.hazards },
+        );
 
-      this.handleCombatEvents(result.events);
+        if (result.hitStop > 0) {
+          this.hitStopTimer = result.hitStop;
+        }
+        this.handleCombatEvents(result.events);
 
-      // Timeout resolution
-      if (this.phase === 'fighting' && this.roundTimeLeft <= 0) {
-        if (this.player.hp >= this.ai.hp) {
-          this.finishRound('player', 'TIME OVER');
-        } else {
-          this.finishRound('ai', 'TIME OVER');
+        // Update dojo max combo
+        if (this.mode === 'training' && this.player.comboCount > this.dojoStats.maxCombo) {
+          this.dojoStats.maxCombo = this.player.comboCount;
+        }
+
+        // Timeout check (Duel / Arcade only)
+        if (this.mode !== 'training' && this.phase === 'fighting' && this.roundTimeLeft <= 0) {
+          if (this.player.hp >= this.ai.hp) {
+            this.finishRound('player', 'TIME OVER');
+          } else {
+            this.finishRound('ai', 'TIME OVER');
+          }
         }
       }
+
+      // Projected floor danger-zone decals
+      this.arena.setDangerZones(collectActiveDangerZones(this.player, this.ai, this.hazards));
     } else if (this.phase === 'round_end') {
       this.phaseTimer -= rawDt;
       const idleInput = createEmptyInput();
       const events: CombatEvent[] = [];
       this.player.update(simDt, idleInput, this.ai.x, this.ai.z, events, undefined, false);
       this.ai.update(simDt, idleInput, this.player.x, this.player.z, events, undefined, false);
+      this.arena.setDangerZones([]);
 
       if (this.phaseTimer <= 0) {
-        if (this.player.roundsWon >= ROUNDS_TO_WIN || this.ai.roundsWon >= ROUNDS_TO_WIN) {
+        if (this.player.roundsWon >= ROUNDS_TO_WIN) {
+          if (this.mode === 'arcade' && this.arcadeStage < 3) {
+            // Advance Arcade Ladder stage!
+            this.arcadeStage += 1;
+            this.aiMonsterKey = this.arcadeOpponents[this.arcadeStage - 1];
+            this.ai.setMonster(this.aiMonsterKey);
+            this.player.resetForMatch();
+            this.ai.resetForMatch();
+            this.swapMonsterRigs();
+            this.roundNumber = 1;
+            this.beginRoundIntro();
+          } else {
+            this.phase = 'match_end';
+            this.setBanner(
+              this.mode === 'arcade' ? 'CHAMPION!' : 'VICTORY!',
+              MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss,
+              999,
+            );
+            this.audio.play('roarPlayer', 'player', 0.85);
+            this.emitSnapshot();
+          }
+        } else if (this.ai.roundsWon >= ROUNDS_TO_WIN) {
           this.phase = 'match_end';
-          const playerWon = this.player.roundsWon >= ROUNDS_TO_WIN;
-          this.setBanner(
-            playerWon ? 'VICTORY!' : 'DEFEAT!',
-            playerWon ? '#00f5ff' : '#ff4d6a',
-            999,
-          );
-          this.audio.play(playerWon ? 'roarPlayer' : 'roarAI', playerWon ? 'player' : 'ai', 0.85);
+          this.setBanner('DEFEAT!', MONSTER_ROSTER[this.aiMonsterKey].palette.hudPrimaryCss, 999);
+          this.audio.play('roarAI', 'ai', 0.85);
           this.emitSnapshot();
         } else {
           this.roundNumber += 1;
@@ -513,9 +884,28 @@ export class GameEngine {
       const events: CombatEvent[] = [];
       this.player.update(simDt, idleInput, this.ai.x, this.ai.z, events, undefined, false);
       this.ai.update(simDt, idleInput, this.player.x, this.player.z, events, undefined, false);
+      this.arena.setDangerZones([]);
     }
 
-    // Sync visuals
+    // Spatialized footsteps synchronized with fighter stride distance
+    this.tickFootsteps();
+
+    // Subtle rising overheat sparks below 40% HP
+    this.damageSparkTimer -= rawDt;
+    if (this.damageSparkTimer <= 0 && this.phase === 'fighting') {
+      this.damageSparkTimer = 0.20;
+      for (const f of [this.player, this.ai]) {
+        if (f.hp > 0 && f.hp / f.maxHp < 0.4) {
+          this.vfx.spawnBattleDamageSpark(
+            f.x,
+            0.14,
+            f.z,
+            f.overdriveActive ? 0xffe44d : f.config.palette.crackHex,
+          );
+        }
+      }
+    }
+
     this.playerRig.syncFromFighter(this.player, rawDt, this.elapsedTime);
     this.aiRig.syncFromFighter(this.ai, rawDt, this.elapsedTime);
     this.arena.update(rawDt);
@@ -528,9 +918,9 @@ export class GameEngine {
       this.roundTimeLeft,
       this.phase,
       this.banner,
+      this.getHudContext(),
     );
 
-    // Throttled UI DOM snapshot update
     this.uiNotifyTimer -= rawDt;
     if (this.uiNotifyTimer <= 0) {
       this.uiNotifyTimer = 0.12;
@@ -538,6 +928,26 @@ export class GameEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private tickFootsteps(): void {
+    const stepLen = 0.24;
+    if (this.player.strideDistance - this.lastPlayerStrideMark >= stepLen) {
+      this.lastPlayerStrideMark = this.player.strideDistance;
+      this.audio.play(
+        this.player.config.heavyFootstep ? 'footstepHeavy' : 'footstepLight',
+        'player',
+        0.38,
+      );
+    }
+    if (this.ai.strideDistance - this.lastAiStrideMark >= stepLen) {
+      this.lastAiStrideMark = this.ai.strideDistance;
+      this.audio.play(
+        this.ai.config.heavyFootstep ? 'footstepHeavy' : 'footstepLight',
+        'ai',
+        0.42,
+      );
+    }
   }
 
   private handleCombatEvents(events: CombatEvent[]): void {
@@ -548,54 +958,79 @@ export class GameEngine {
           if (ev.kind === 'heavy') {
             this.audio.play('heavyWindup', slot, 0.72);
           } else if (ev.kind === 'special') {
-            this.audio.play(ev.attacker === 'player' ? 'roarPlayer' : 'roarAI', slot, 0.82);
+            this.audio.play(
+              MONSTER_ROSTER[slot === 'player' ? this.playerMonsterKey : this.aiMonsterKey].heavyFootstep
+                ? 'roarAI'
+                : 'roarPlayer',
+              slot,
+              0.82,
+            );
           } else {
             this.audio.play('lightSwing', slot, 0.55);
           }
           break;
         }
         case 'special_unleash': {
-          const color = ev.attacker === 'player' ? 0x00f5ff : 0xff4b2b;
+          const config = MONSTER_ROSTER[ev.monsterKey];
+          const color = config.palette.rimHex;
           this.vfx.spawnShockwave(ev.x, 0.04, ev.z, color, 0.45, 4.4, 0.55);
           this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffffff, 0.35, 3.6, 0.42, Math.PI * 0.25);
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, color, 20, 2.3);
-          this.vfx.spawnCallout(
-            'NOVA BURST!',
-            ev.x,
-            0.38,
-            ev.z,
-            ev.attacker === 'player' ? '#6efcff' : '#ff9944',
-            0.9,
-          );
-          this.audio.play('special', ev.attacker, 0.92);
+          this.vfx.spawnCallout(config.specialName, ev.x, 0.40, ev.z, config.palette.hudPrimaryCss, 0.95);
+
+          if (ev.monsterKey === 'aegis-golem') {
+            this.vfx.spawnEnergyPillar(ev.x, ev.z, 0x28ff9c, 0.28, 0.55);
+            this.vfx.spawnDamageNumber(12, ev.x, 0.30, ev.z, 'heal');
+            this.audio.play('prismNova', ev.attacker, 0.92);
+          } else {
+            this.audio.play('special', ev.attacker, 0.88);
+          }
           this.inputManager.rumble(0.9, 0.6, 220);
+          break;
+        }
+        case 'special_strike': {
+          if (ev.monsterKey === 'volt-lynx') {
+            this.vfx.spawnSparks(ev.x, 0.18, ev.z, 0x00f5ff, 12, 1.9);
+            this.audio.play('blinkSlash', ev.attacker, 0.82);
+          } else if (ev.monsterKey === 'zephyr-mantis') {
+            this.vfx.spawnShockwave(ev.x, 0.14, ev.z, 0xa8ff2e, 0.35, 2.2, 0.28);
+            this.audio.play('scytheVortex', ev.attacker, 0.78);
+          }
+          break;
+        }
+        case 'hazard_erupt': {
+          this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xff5a24, ev.radius * 0.85, 0.52);
+          this.vfx.spawnShockwave(ev.x, 0.03, ev.z, 0xff9b28, 0.25, ev.radius * 8.5, 0.40);
+          this.vfx.spawnSparks(ev.x, 0.18, ev.z, 0xff7b00, 16, 2.2);
+          this.audio.play('magmaErupt', ev.owner, 0.88);
+          this.inputManager.rumble(0.6, 0.45, 110);
           break;
         }
         case 'dash': {
           this.audio.play('dash', ev.fighter, 0.55);
-          this.vfx.spawnShockwave(
-            ev.x,
-            0.03,
-            ev.z,
-            ev.fighter === 'player' ? 0x00f5ff : 0xff6633,
-            0.3,
-            1.3,
-            0.25,
-          );
+          const dColor = (ev.fighter === 'player' ? this.player : this.ai).config.palette.coreHex;
+          this.vfx.spawnShockwave(ev.x, 0.03, ev.z, dColor, 0.3, 1.3, 0.25);
           break;
         }
         case 'hit': {
-          const color = ev.attacker === 'player' ? 0x3ef8ff : 0xff7838;
-          this.vfx.spawnSparks(ev.x, ev.y, ev.z, color, ev.heavy ? 18 : 10, ev.heavy ? 2.1 : 1.45);
+          const attackerColor = (ev.attacker === 'player' ? this.player : this.ai).config.palette.rimHex;
+          this.vfx.spawnSparks(ev.x, ev.y, ev.z, attackerColor, ev.heavy ? 18 : 10, ev.heavy ? 2.1 : 1.45);
           this.vfx.spawnShockwave(
             ev.x,
             ev.y,
             ev.z,
-            ev.heavy ? 0xffffff : color,
+            ev.heavy ? 0xffffff : attackerColor,
             0.25,
             ev.heavy ? 2.3 : 1.35,
             ev.heavy ? 0.34 : 0.22,
             Math.PI * 0.42,
+          );
+          this.vfx.spawnDamageNumber(
+            ev.damage,
+            ev.x,
+            ev.y,
+            ev.z,
+            ev.defender === 'player' ? 'enemy' : ev.heavy ? 'heavy' : 'normal',
           );
           this.audio.play(ev.heavy ? 'heavySlam' : 'lightHit', ev.defender, ev.heavy ? 0.92 : 0.78);
           this.inputManager.rumble(
@@ -606,19 +1041,39 @@ export class GameEngine {
           break;
         }
         case 'blocked': {
-          const shieldColor = ev.defender === 'player' ? 0x62f6ff : 0xffbe42;
+          const shieldColor = (ev.defender === 'player' ? this.player : this.ai).config.palette.rimHex;
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, shieldColor, 8, 1.15);
           this.audio.play('block', ev.defender, 0.72);
           this.inputManager.rumble(0.28, 0.2, 55);
           break;
         }
         case 'parry': {
+          if (ev.defender === 'player') {
+            this.dojoStats.parryStreak += 1;
+          }
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xffe84d, 22, 2.25);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xfff59d, 0.35, 3.0, 0.40, Math.PI * 0.45);
           this.vfx.spawnCallout('PERFECT PARRY!', ev.x, 0.40, ev.z, '#ffe84d', 1.0);
           this.setBanner('PERFECT PARRY!', '#ffe84d', 0.95);
           this.audio.play('parry', ev.defender, 0.94);
           this.inputManager.rumble(0.7, 0.95, 160);
+          break;
+        }
+        case 'parry_timing': {
+          if (ev.fighter === 'player' && this.mode === 'training') {
+            this.dojoStats.lastTiming = ev.timing;
+            if (ev.timing !== 'perfect') {
+              this.dojoStats.parryStreak = 0;
+              this.vfx.spawnCallout(
+                ev.timing === 'early' ? 'EARLY!' : 'LATE!',
+                ev.x,
+                0.38,
+                ev.z,
+                ev.timing === 'early' ? '#ffb84d' : '#ff6b80',
+                0.7,
+              );
+            }
+          }
           break;
         }
         case 'guard_break': {
@@ -634,6 +1089,24 @@ export class GameEngine {
           this.arena.triggerBoundaryFlash(ev.angle);
           this.vfx.spawnSparks(ev.x, 0.14, ev.z, 0xffae38, 8, 1.3);
           this.inputManager.rumble(0.35, 0.25, 70);
+          break;
+        }
+        case 'wall_splat': {
+          this.arena.triggerWallSplatArc(ev.angle);
+          this.vfx.spawnSparks(ev.x, 0.16, ev.z, 0xffe44d, 18, 2.2);
+          this.vfx.spawnShockwave(ev.x, 0.16, ev.z, 0xffe44d, 0.28, 2.2, 0.32, Math.PI * 0.5);
+          this.vfx.spawnCallout('WALL SPLAT!', ev.x * 0.72, 0.42, ev.z * 0.72, '#ffe44d', 0.9);
+          this.audio.play('wallSplat', ev.defender, 0.90);
+          this.inputManager.rumble(0.8, 0.65, 160);
+          break;
+        }
+        case 'overdrive': {
+          const fColor = (ev.fighter === 'player' ? this.player : this.ai).config.palette.hudPrimaryCss;
+          this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xffe44d, 0.22, 0.56);
+          this.vfx.spawnCallout('OVERDRIVE!', ev.x, 0.44, ev.z, '#ffe44d', 1.15);
+          this.setBanner('OVERDRIVE!', fColor, 1.0);
+          this.audio.play('overdrive', ev.fighter, 0.90);
+          this.inputManager.rumble(0.7, 0.85, 180);
           break;
         }
         case 'ko': {
@@ -659,12 +1132,20 @@ export class GameEngine {
       this.player.roundsWon += 1;
       this.player.state = 'victory';
       this.ai.state = this.ai.hp <= 0 ? 'ko' : 'idle';
-      this.setBanner(`${label} · VOLT-LYNX WINS`, '#00f5ff', 2.4);
+      this.setBanner(
+        `${label} · ${this.player.config.name} WINS`,
+        this.player.config.palette.hudPrimaryCss,
+        2.4,
+      );
     } else {
       this.ai.roundsWon += 1;
       this.ai.state = 'victory';
       this.player.state = this.player.hp <= 0 ? 'ko' : 'idle';
-      this.setBanner(`${label} · MAGMA-REX WINS`, '#ff4d6a', 2.4);
+      this.setBanner(
+        `${label} · ${this.ai.config.name} WINS`,
+        this.ai.config.palette.hudPrimaryCss,
+        2.4,
+      );
     }
     this.emitSnapshot();
   }
@@ -673,7 +1154,6 @@ export class GameEngine {
     this.callbacks.onStateChange?.(this.getSnapshot());
   }
 
-  // Useful accessor for debugging/automated test checks
   public getHasDomOverlay(): boolean {
     return this.hasDomOverlay;
   }
