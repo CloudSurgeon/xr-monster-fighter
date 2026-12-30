@@ -1,0 +1,266 @@
+export const ARENA_RADIUS = 0.60;
+export const ARENA_DEFAULT_DISTANCE = 1.50;
+export const ARENA_DEFAULT_HEIGHT = 0.85;
+export const GAMEPAD_DEADZONE = 0.15;
+export const ROUND_DURATION = 60;
+export const ROUNDS_TO_WIN = 2;
+export const PARRY_WINDOW = 0.22;
+export const PARRY_COOLDOWN = 0.30;
+
+export const FIGHTER_RADIUS = 0.115;
+export const FIGHTER_MOVE_SPEED = 0.72;
+export const FIGHTER_BLOCK_MOVE_SPEED = 0.22;
+export const FIGHTER_DASH_SPEED = 1.85;
+export const FIGHTER_DASH_DURATION = 0.18;
+export const FIGHTER_DASH_INVULN = 0.20;
+export const FIGHTER_DASH_COOLDOWN = 0.48;
+export const FIGHTER_DASH_COST = 18;
+export const MAX_HP = 100;
+export const MAX_STAMINA = 100;
+export const MAX_SPECIAL = 100;
+export const STAMINA_REGEN_PER_SEC = 28;
+export const STAMINA_BLOCK_REGEN_PER_SEC = 7;
+export const STAMINA_REGEN_DELAY = 0.42;
+export const COMBO_RESET_TIME = 1.65;
+export const INPUT_BUFFER_TIME = 0.14;
+
+export type FighterId = 'player' | 'ai';
+
+export type FighterActionState =
+  | 'idle'
+  | 'move'
+  | 'light_attack'
+  | 'heavy_attack'
+  | 'special_attack'
+  | 'dash'
+  | 'block'
+  | 'hitstun'
+  | 'guard_broken'
+  | 'staggered'
+  | 'ko'
+  | 'victory';
+
+export type AttackKind = 'light1' | 'light2' | 'light3' | 'heavy' | 'special';
+
+export type MatchPhase = 'title' | 'round_intro' | 'fighting' | 'round_end' | 'match_end';
+
+export interface AttackSpec {
+  readonly kind: AttackKind;
+  readonly staminaCost: number;
+  readonly specialCost: number;
+  readonly windup: number;
+  readonly active: number;
+  readonly recovery: number;
+  readonly damage: number;
+  readonly chipDamage: number;
+  readonly range: number;
+  readonly arcCos: number;
+  readonly knockback: number;
+  readonly hitStop: number;
+  readonly guardBreak: boolean;
+  readonly lungeSpeed: number;
+  readonly specialGainHit: number;
+  readonly specialGainHurt: number;
+  readonly hitstunDuration: number;
+}
+
+export const ATTACK_SPECS: Record<AttackKind, AttackSpec> = {
+  light1: {
+    kind: 'light1',
+    staminaCost: 10,
+    specialCost: 0,
+    windup: 0.08,
+    active: 0.10,
+    recovery: 0.18,
+    damage: 8,
+    chipDamage: 2,
+    range: 0.35,
+    arcCos: 0.35,
+    knockback: 0.55,
+    hitStop: 0.04,
+    guardBreak: false,
+    lungeSpeed: 0.55,
+    specialGainHit: 10,
+    specialGainHurt: 6,
+    hitstunDuration: 0.24,
+  },
+  light2: {
+    kind: 'light2',
+    staminaCost: 10,
+    specialCost: 0,
+    windup: 0.09,
+    active: 0.11,
+    recovery: 0.20,
+    damage: 10,
+    chipDamage: 2,
+    range: 0.37,
+    arcCos: 0.30,
+    knockback: 0.72,
+    hitStop: 0.045,
+    guardBreak: false,
+    lungeSpeed: 0.65,
+    specialGainHit: 12,
+    specialGainHurt: 7,
+    hitstunDuration: 0.26,
+  },
+  light3: {
+    kind: 'light3',
+    staminaCost: 14,
+    specialCost: 0,
+    windup: 0.12,
+    active: 0.13,
+    recovery: 0.28,
+    damage: 15,
+    chipDamage: 3,
+    range: 0.42,
+    arcCos: 0.0,
+    knockback: 1.45,
+    hitStop: 0.075,
+    guardBreak: false,
+    lungeSpeed: 0.85,
+    specialGainHit: 16,
+    specialGainHurt: 9,
+    hitstunDuration: 0.36,
+  },
+  heavy: {
+    kind: 'heavy',
+    staminaCost: 24,
+    specialCost: 0,
+    windup: 0.42,
+    active: 0.14,
+    recovery: 0.40,
+    damage: 22,
+    chipDamage: 14,
+    range: 0.45,
+    arcCos: 0.25,
+    knockback: 1.85,
+    hitStop: 0.095,
+    guardBreak: true,
+    lungeSpeed: 1.05,
+    specialGainHit: 22,
+    specialGainHurt: 12,
+    hitstunDuration: 0.42,
+  },
+  special: {
+    kind: 'special',
+    staminaCost: 0,
+    specialCost: MAX_SPECIAL,
+    windup: 0.24,
+    active: 0.22,
+    recovery: 0.42,
+    damage: 32,
+    chipDamage: 14,
+    range: 0.62,
+    arcCos: -1.0,
+    knockback: 2.40,
+    hitStop: 0.13,
+    guardBreak: false,
+    lungeSpeed: 0.45,
+    specialGainHit: 0,
+    specialGainHurt: 16,
+    hitstunDuration: 0.52,
+  },
+};
+
+export interface FighterInput {
+  moveX: number;
+  moveZ: number;
+  lightPressed: boolean;
+  heavyPressed: boolean;
+  dashPressed: boolean;
+  blockHeld: boolean;
+  blockJustPressed: boolean;
+  specialPressed: boolean;
+}
+
+export function createEmptyInput(): FighterInput {
+  return {
+    moveX: 0,
+    moveZ: 0,
+    lightPressed: false,
+    heavyPressed: false,
+    dashPressed: false,
+    blockHeld: false,
+    blockJustPressed: false,
+    specialPressed: false,
+  };
+}
+
+export type CombatEvent =
+  | {
+      type: 'attack_start';
+      attacker: FighterId;
+      kind: AttackKind;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'hit';
+      attacker: FighterId;
+      defender: FighterId;
+      kind: AttackKind;
+      damage: number;
+      comboCount: number;
+      x: number;
+      y: number;
+      z: number;
+      heavy: boolean;
+    }
+  | {
+      type: 'blocked';
+      attacker: FighterId;
+      defender: FighterId;
+      kind: AttackKind;
+      chipDamage: number;
+      x: number;
+      y: number;
+      z: number;
+    }
+  | {
+      type: 'parry';
+      attacker: FighterId;
+      defender: FighterId;
+      x: number;
+      y: number;
+      z: number;
+    }
+  | {
+      type: 'guard_break';
+      attacker: FighterId;
+      defender: FighterId;
+      x: number;
+      y: number;
+      z: number;
+    }
+  | {
+      type: 'dash';
+      fighter: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'special_unleash';
+      attacker: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'wall_bounce';
+      fighter: FighterId;
+      angle: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'ko';
+      winner: FighterId;
+      loser: FighterId;
+      x: number;
+      z: number;
+    };
+
+export interface RoundBannerState {
+  text: string;
+  color: string;
+  timer: number;
+}

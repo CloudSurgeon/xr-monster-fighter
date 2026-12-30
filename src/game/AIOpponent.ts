@@ -1,0 +1,329 @@
+import { createEmptyInput } from './types';
+import type { FighterInput } from './types';
+import type { Fighter } from './Fighter';
+
+type AIIntent =
+  | 'circle'
+  | 'approach'
+  | 'retreat'
+  | 'attack_light'
+  | 'attack_heavy'
+  | 'attack_special'
+  | 'block_react'
+  | 'punish';
+
+export interface AIRoundProfile {
+  readonly decisionMin: number;
+  readonly decisionMax: number;
+  readonly heavyWindup: number;
+  readonly lightComboTarget: number;
+  readonly blockChance: number;
+  readonly dashChance: number;
+  readonly heavyChance: number;
+  readonly punishChance: number;
+}
+
+export function getAIRoundProfile(roundNumber: number): AIRoundProfile {
+  if (roundNumber <= 1) {
+    return {
+      decisionMin: 0.72,
+      decisionMax: 1.15,
+      heavyWindup: 0.52,
+      lightComboTarget: 2,
+      blockChance: 0.22,
+      dashChance: 0.14,
+      heavyChance: 0.34,
+      punishChance: 0.25,
+    };
+  }
+  if (roundNumber === 2) {
+    return {
+      decisionMin: 0.44,
+      decisionMax: 0.80,
+      heavyWindup: 0.45,
+      lightComboTarget: 3,
+      blockChance: 0.38,
+      dashChance: 0.28,
+      heavyChance: 0.40,
+      punishChance: 0.55,
+    };
+  }
+  return {
+    decisionMin: 0.24,
+    decisionMax: 0.52,
+    heavyWindup: 0.40,
+    lightComboTarget: 3,
+    blockChance: 0.50,
+    dashChance: 0.42,
+    heavyChance: 0.45,
+    punishChance: 0.82,
+  };
+}
+
+export class AIOpponent {
+  private intent: AIIntent = 'circle';
+  private intentTimer = 0.6;
+  private strafeDir = 1;
+  private lightHitsQueued = 0;
+  private lightTapCooldown = 0;
+  private reactedToAttack = false;
+  private seed = 1337;
+
+  public reset(): void {
+    this.intent = 'circle';
+    this.intentTimer = 0.55;
+    this.strafeDir = 1;
+    this.lightHitsQueued = 0;
+    this.lightTapCooldown = 0;
+    this.reactedToAttack = false;
+  }
+
+  public getHeavyWindupForRound(roundNumber: number): number {
+    return getAIRoundProfile(roundNumber).heavyWindup;
+  }
+
+  private rand(): number {
+    // Deterministic lightweight LCG so tests stay reproducible
+    this.seed = (this.seed * 1664525 + 1013904223) >>> 0;
+    return this.seed / 4294967296;
+  }
+
+  private randRange(min: number, max: number): number {
+    return min + this.rand() * (max - min);
+  }
+
+  public think(
+    ai: Fighter,
+    player: Fighter,
+    roundNumber: number,
+    dt: number,
+  ): FighterInput {
+    const input = createEmptyInput();
+    const profile = getAIRoundProfile(roundNumber);
+
+    this.intentTimer -= dt;
+    this.lightTapCooldown = Math.max(0, this.lightTapCooldown - dt);
+
+    const dx = player.x - ai.x;
+    const dz = player.z - ai.z;
+    const dist = Math.hypot(dx, dz);
+    const toPlayerX = dist > 1e-5 ? dx / dist : -1;
+    const toPlayerZ = dist > 1e-5 ? dz / dist : 0;
+    const tangentX = -toPlayerZ * this.strafeDir;
+    const tangentZ = toPlayerX * this.strafeDir;
+
+    // Reset reactive flag once player is no longer attacking
+    if (!player.isAttackState()) {
+      this.reactedToAttack = false;
+    }
+
+    // Immediate punish opportunity when player is staggered, guard broken, or whiff-recovering
+    if (
+      ai.canAct() &&
+      dist < 0.56 &&
+      (player.state === 'guard_broken' ||
+        player.state === 'staggered' ||
+        (player.state === 'heavy_attack' && player.isAttackInRecovery())) &&
+      this.intent !== 'punish' &&
+      this.rand() < profile.punishChance
+    ) {
+      this.intent = 'punish';
+      this.intentTimer = 0.55;
+      this.lightHitsQueued = profile.lightComboTarget;
+    }
+
+    // Reactive block against player's incoming strikes
+    if (
+      ai.canAct() &&
+      !this.reactedToAttack &&
+      player.isAttackState() &&
+      !player.isAttackInRecovery() &&
+      dist < 0.48
+    ) {
+      this.reactedToAttack = true;
+      if (this.rand() < profile.blockChance) {
+        this.intent = 'block_react';
+        this.intentTimer = this.randRange(0.28, 0.52);
+        input.blockJustPressed = true;
+        input.blockHeld = true;
+        return input;
+      }
+    }
+
+    // Unleash Special immediately when full and within radial blast range
+    if (
+      ai.canAct() &&
+      ai.special >= ai.maxSpecial &&
+      dist < 0.56 &&
+      this.intent !== 'attack_special' &&
+      (roundNumber >= 2 || this.rand() < 0.55)
+    ) {
+      this.intent = 'attack_special';
+      this.intentTimer = 0.4;
+      input.specialPressed = true;
+      return input;
+    }
+
+    // Pick next tactical intent when timer expires or current intent completes
+    if (this.intentTimer <= 0) {
+      this.pickNextIntent(ai, player, profile, dist);
+    }
+
+    // Execute active intent
+    switch (this.intent) {
+      case 'block_react': {
+        input.blockHeld = true;
+        // Strafe slowly while blocking
+        input.moveX = tangentX * 0.35;
+        input.moveZ = tangentZ * 0.35;
+        break;
+      }
+      case 'circle': {
+        // Maintain spacing around 0.44m while circling
+        const radial = dist > 0.50 ? 0.55 : dist < 0.30 ? -0.45 : 0;
+        input.moveX = tangentX * 0.8 + toPlayerX * radial;
+        input.moveZ = tangentZ * 0.8 + toPlayerZ * radial;
+        if (dist > 0.58 && ai.stamina > 50 && this.rand() < profile.dashChance * dt * 2.4) {
+          input.dashPressed = true;
+          input.moveX = toPlayerX;
+          input.moveZ = toPlayerZ;
+        }
+        break;
+      }
+      case 'approach': {
+        input.moveX = toPlayerX + tangentX * 0.25;
+        input.moveZ = toPlayerZ + tangentZ * 0.25;
+        if (dist < 0.34) {
+          if (this.rand() < profile.heavyChance && ai.stamina >= 30) {
+            this.intent = 'attack_heavy';
+            this.intentTimer = 0.5;
+          } else {
+            this.intent = 'attack_light';
+            this.lightHitsQueued = Math.max(1, profile.lightComboTarget);
+            this.intentTimer = 0.65;
+          }
+        }
+        break;
+      }
+      case 'retreat': {
+        input.moveX = -toPlayerX + tangentX * 0.45;
+        input.moveZ = -toPlayerZ + tangentZ * 0.45;
+        if (dist < 0.28 && ai.stamina > 45 && this.rand() < profile.dashChance * dt * 2.0) {
+          input.dashPressed = true;
+          input.moveX = -toPlayerX;
+          input.moveZ = -toPlayerZ;
+        }
+        break;
+      }
+      case 'attack_light': {
+        if (dist > 0.34) {
+          input.moveX = toPlayerX;
+          input.moveZ = toPlayerZ;
+        } else if (this.lightHitsQueued > 0 && this.lightTapCooldown <= 0) {
+          input.lightPressed = true;
+          this.lightHitsQueued -= 1;
+          this.lightTapCooldown = 0.14;
+        } else if (this.lightHitsQueued === 0 && ai.canAct()) {
+          this.intent = 'circle';
+          this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax);
+        }
+        break;
+      }
+      case 'attack_heavy': {
+        if (dist > 0.42) {
+          input.moveX = toPlayerX;
+          input.moveZ = toPlayerZ;
+        } else if (ai.canAct()) {
+          input.heavyPressed = true;
+          this.intent = 'circle';
+          this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax) + 0.35;
+        }
+        break;
+      }
+      case 'attack_special': {
+        if (ai.special >= ai.maxSpecial && ai.canAct()) {
+          input.specialPressed = true;
+        }
+        this.intent = 'circle';
+        this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax);
+        break;
+      }
+      case 'punish': {
+        if (dist > 0.38) {
+          input.moveX = toPlayerX;
+          input.moveZ = toPlayerZ;
+          if (dist > 0.46 && ai.stamina > 40) {
+            input.dashPressed = true;
+          }
+        } else if (ai.canAct() && ai.stamina >= 28 && this.rand() < 0.55) {
+          input.heavyPressed = true;
+          this.intent = 'circle';
+          this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax);
+        } else if (this.lightHitsQueued > 0 && this.lightTapCooldown <= 0) {
+          input.lightPressed = true;
+          this.lightHitsQueued -= 1;
+          this.lightTapCooldown = 0.13;
+        } else {
+          this.intent = 'circle';
+          this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax);
+        }
+        break;
+      }
+    }
+
+    const mLen = Math.hypot(input.moveX, input.moveZ);
+    if (mLen > 1) {
+      input.moveX /= mLen;
+      input.moveZ /= mLen;
+    }
+
+    return input;
+  }
+
+  private pickNextIntent(
+    ai: Fighter,
+    player: Fighter,
+    profile: AIRoundProfile,
+    dist: number,
+  ): void {
+    if (this.rand() < 0.45) {
+      this.strafeDir *= -1;
+    }
+
+    // Back off slightly if low stamina
+    if (ai.stamina < 24) {
+      this.intent = 'retreat';
+      this.intentTimer = this.randRange(0.45, 0.78);
+      return;
+    }
+
+    if (dist > 0.48) {
+      this.intent = 'approach';
+      this.intentTimer = this.randRange(0.45, 0.85);
+      return;
+    }
+
+    const roll = this.rand();
+    if (player.state === 'block' && roll < 0.65 && ai.stamina >= 28) {
+      // Punish turtle players with telegraphed heavy guard-break!
+      this.intent = 'attack_heavy';
+      this.intentTimer = 0.45;
+      return;
+    }
+
+    if (roll < 0.34) {
+      this.intent = 'circle';
+      this.intentTimer = this.randRange(profile.decisionMin, profile.decisionMax);
+    } else if (roll < 0.34 + profile.heavyChance) {
+      this.intent = 'attack_heavy';
+      this.intentTimer = 0.50;
+    } else if (roll < 0.86) {
+      this.intent = 'attack_light';
+      this.lightHitsQueued = Math.max(1, 1 + Math.floor(this.rand() * profile.lightComboTarget));
+      this.intentTimer = 0.65;
+    } else {
+      this.intent = 'retreat';
+      this.intentTimer = this.randRange(0.32, 0.58);
+    }
+  }
+}

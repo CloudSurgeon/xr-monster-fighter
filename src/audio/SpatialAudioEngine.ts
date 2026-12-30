@@ -1,0 +1,311 @@
+import * as THREE from 'three';
+
+export type SoundId =
+  | 'lightSwing'
+  | 'lightHit'
+  | 'heavyWindup'
+  | 'heavySlam'
+  | 'block'
+  | 'parry'
+  | 'guardBreak'
+  | 'dash'
+  | 'roarPlayer'
+  | 'roarAI'
+  | 'special'
+  | 'ko'
+  | 'roundBell'
+  | 'recenter';
+
+export type AudioSourceSlot = 'player' | 'ai' | 'arena';
+
+interface VoicePool {
+  voices: THREE.PositionalAudio[];
+  cursor: number;
+}
+
+export class SpatialAudioEngine {
+  private readonly listener = new THREE.AudioListener();
+  private readonly buffers = new Map<SoundId, AudioBuffer>();
+  private readonly pools: Record<AudioSourceSlot, VoicePool>;
+  private muted = false;
+  private initialized = false;
+
+  constructor(
+    camera: THREE.Camera,
+    playerAnchor: THREE.Object3D,
+    aiAnchor: THREE.Object3D,
+    arenaAnchor: THREE.Object3D,
+  ) {
+    camera.add(this.listener);
+
+    this.pools = {
+      player: this.createPool(playerAnchor, 3),
+      ai: this.createPool(aiAnchor, 3),
+      arena: this.createPool(arenaAnchor, 2),
+    };
+  }
+
+  private createPool(anchor: THREE.Object3D, count: number): VoicePool {
+    const voices: THREE.PositionalAudio[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const voice = new THREE.PositionalAudio(this.listener);
+      voice.setRefDistance(0.9);
+      voice.setRolloffFactor(1.2);
+      voice.setDistanceModel('inverse');
+      try {
+        voice.panner.panningModel = 'HRTF';
+      } catch {
+        // Fallback to equalpower if HRTF unavailable
+      }
+      anchor.add(voice);
+      voices.push(voice);
+    }
+    return { voices, cursor: 0 };
+  }
+
+  public unlock(): void {
+    const ctx = this.listener.context;
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // Safe to ignore autoplay rejection before gesture
+      });
+    }
+    if (!this.initialized && ctx) {
+      this.synthesizeAll(ctx);
+      this.initialized = true;
+    }
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.listener.setMasterVolume(muted ? 0 : 0.85);
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public play(soundId: SoundId, slot: AudioSourceSlot, volume: number = 0.85): void {
+    if (this.muted) return;
+    if (!this.initialized) {
+      this.unlock();
+    }
+    const ctx = this.listener.context;
+    if (!ctx || ctx.state !== 'running') return;
+
+    const buffer = this.buffers.get(soundId);
+    if (!buffer) return;
+
+    const pool = this.pools[slot];
+    const voice = pool.voices[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.voices.length;
+
+    try {
+      if (voice.isPlaying) {
+        voice.stop();
+      }
+      voice.setBuffer(buffer);
+      voice.setVolume(Math.max(0, Math.min(1, volume)));
+      // Subtle pitch variance keeps repeated punches punchy and organic
+      if (soundId === 'lightHit' || soundId === 'lightSwing' || soundId === 'block') {
+        voice.setPlaybackRate(0.93 + Math.random() * 0.14);
+      } else {
+        voice.setPlaybackRate(1.0);
+      }
+      voice.play();
+    } catch {
+      // Ignore transient Web Audio errors across devices
+    }
+  }
+
+  private synthesizeAll(ctx: AudioContext): void {
+    const sr = ctx.sampleRate;
+
+    const makeBuffer = (durationSec: number, fill: (i: number, t: number, sr: number) => number): AudioBuffer => {
+      const length = Math.max(1, Math.floor(sr * durationSec));
+      const buf = ctx.createBuffer(1, length, sr);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < length; i += 1) {
+        const s = fill(i, i / sr, sr);
+        data[i] = Math.max(-1, Math.min(1, s));
+      }
+      return buf;
+    };
+
+    const noise = (i: number): number => {
+      const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
+      return (x - Math.floor(x)) * 2 - 1;
+    };
+
+    // Light swing whoosh
+    this.buffers.set(
+      'lightSwing',
+      makeBuffer(0.14, (i, t) => {
+        const env = Math.sin((t / 0.14) * Math.PI) * Math.exp(-t * 10);
+        return (noise(i) * 0.55 + Math.sin(2 * Math.PI * (520 - t * 2200) * t) * 0.25) * env * 0.5;
+      }),
+    );
+
+    // Punchy light hit
+    this.buffers.set(
+      'lightHit',
+      makeBuffer(0.16, (i, t) => {
+        const env = Math.exp(-t * 24);
+        const body = Math.sin(2 * Math.PI * (190 * Math.exp(-t * 18) + 65) * t);
+        const snap = noise(i) * Math.exp(-t * 48) * 0.65;
+        return (body * 0.85 + snap) * env * 0.85;
+      }),
+    );
+
+    // Heavy windup rising energy charge
+    this.buffers.set(
+      'heavyWindup',
+      makeBuffer(0.38, (_i, t) => {
+        const p = t / 0.38;
+        const env = Math.sin(p * Math.PI * 0.85) * 0.55;
+        const f = 140 + p * p * 540;
+        const tone = Math.sin(2 * Math.PI * f * t) + 0.35 * Math.sin(2 * Math.PI * f * 1.5 * t);
+        return tone * env * 0.5;
+      }),
+    );
+
+    // Heavy slam impact
+    this.buffers.set(
+      'heavySlam',
+      makeBuffer(0.34, (i, t) => {
+        const env = Math.exp(-t * 11);
+        const sub = Math.sin(2 * Math.PI * (120 * Math.exp(-t * 9) + 38) * t);
+        const crunch = noise(i) * Math.exp(-t * 20) * 0.7;
+        return (sub * 0.95 + crunch) * env * 0.95;
+      }),
+    );
+
+    // Energy shield block clang
+    this.buffers.set(
+      'block',
+      makeBuffer(0.18, (_i, t) => {
+        const env = Math.exp(-t * 20);
+        const tone =
+          Math.sin(2 * Math.PI * 680 * t) * 0.5 +
+          Math.sin(2 * Math.PI * 1020 * t) * 0.35 +
+          Math.sin(2 * Math.PI * 1540 * t) * 0.15;
+        return tone * env * 0.68;
+      }),
+    );
+
+    // Timed perfect parry chime
+    this.buffers.set(
+      'parry',
+      makeBuffer(0.45, (_i, t) => {
+        const env = Math.exp(-t * 7.5);
+        const ring =
+          Math.sin(2 * Math.PI * 880 * t) * 0.45 +
+          Math.sin(2 * Math.PI * 1320 * t) * 0.35 +
+          Math.sin(2 * Math.PI * 1760 * t) * 0.3;
+        const sparkle = Math.sin(2 * Math.PI * 2640 * t) * Math.exp(-t * 16) * 0.25;
+        return (ring + sparkle) * env * 0.85;
+      }),
+    );
+
+    // Guard break shatter
+    this.buffers.set(
+      'guardBreak',
+      makeBuffer(0.42, (i, t) => {
+        const env = Math.exp(-t * 8.5);
+        const glass =
+          noise(i) * 0.55 +
+          Math.sin(2 * Math.PI * (900 - t * 1400) * t) * 0.35 +
+          Math.sin(2 * Math.PI * 140 * t) * 0.4;
+        return glass * env * 0.85;
+      }),
+    );
+
+    // Quick dash burst
+    this.buffers.set(
+      'dash',
+      makeBuffer(0.18, (i, t) => {
+        const env = Math.sin((t / 0.18) * Math.PI) * Math.exp(-t * 6);
+        const swoosh = noise(i) * 0.6 + Math.sin(2 * Math.PI * (320 + t * 1600) * t) * 0.25;
+        return swoosh * env * 0.55;
+      }),
+    );
+
+    // Player agile cyber-beast roar
+    this.buffers.set(
+      'roarPlayer',
+      makeBuffer(0.48, (i, t) => {
+        const env = Math.sin((t / 0.48) * Math.PI) * Math.exp(-t * 1.8);
+        const pitch = 290 + Math.sin(t * 28) * 32 - t * 190;
+        const raw =
+          Math.sin(2 * Math.PI * pitch * t) * 0.5 +
+          Math.sin(2 * Math.PI * pitch * 2.02 * t) * 0.3 +
+          noise(i) * 0.18;
+        return raw * env * 0.68;
+      }),
+    );
+
+    // AI armored brute deep roar
+    this.buffers.set(
+      'roarAI',
+      makeBuffer(0.62, (i, t) => {
+        const env = Math.sin((t / 0.62) * Math.PI) * Math.exp(-t * 1.4);
+        const pitch = 138 + Math.sin(t * 22) * 18 - t * 55;
+        const raw =
+          Math.sin(2 * Math.PI * pitch * t) * 0.55 +
+          Math.sin(2 * Math.PI * pitch * 1.5 * t) * 0.28 +
+          noise(i) * 0.28;
+        return Math.tanh(raw * 1.6) * env * 0.72;
+      }),
+    );
+
+    // Special energy nova unleash
+    this.buffers.set(
+      'special',
+      makeBuffer(0.75, (i, t) => {
+        const env = Math.exp(-t * 3.8);
+        const sweep = Math.sin(2 * Math.PI * (520 * Math.exp(-t * 2.4) + 75) * t);
+        const chord =
+          Math.sin(2 * Math.PI * 440 * t) * 0.2 +
+          Math.sin(2 * Math.PI * 660 * t) * 0.2 +
+          Math.sin(2 * Math.PI * 880 * t) * 0.18;
+        const boom = noise(i) * Math.exp(-t * 8) * 0.45;
+        return (sweep * 0.6 + chord + boom) * env * 0.9;
+      }),
+    );
+
+    // Dramatic KO boom + descending tone
+    this.buffers.set(
+      'ko',
+      makeBuffer(1.05, (i, t) => {
+        const env = Math.exp(-t * 2.9);
+        const sub = Math.sin(2 * Math.PI * (150 * Math.exp(-t * 3.2) + 32) * t);
+        const clang = Math.sin(2 * Math.PI * (340 - t * 180) * t) * 0.35;
+        const burst = noise(i) * Math.exp(-t * 7) * 0.4;
+        return (sub * 0.75 + clang + burst) * env * 0.92;
+      }),
+    );
+
+    // Round start bell chime
+    this.buffers.set(
+      'roundBell',
+      makeBuffer(0.65, (_i, t) => {
+        const env = Math.exp(-t * 4.5);
+        const bell =
+          Math.sin(2 * Math.PI * 784 * t) * 0.45 +
+          Math.sin(2 * Math.PI * 1175 * t) * 0.32 +
+          Math.sin(2 * Math.PI * 1568 * t) * 0.22;
+        return bell * env * 0.7;
+      }),
+    );
+
+    // Crisp AR recenter chirp
+    this.buffers.set(
+      'recenter',
+      makeBuffer(0.20, (_i, t) => {
+        const env = Math.sin((t / 0.20) * Math.PI) * Math.exp(-t * 8);
+        const f = 620 + t * 2400;
+        return Math.sin(2 * Math.PI * f * t) * env * 0.4;
+      }),
+    );
+  }
+}

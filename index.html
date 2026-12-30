@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <meta
+      name="description"
+      content="Mixed-reality monster fighting game built with Vite, TypeScript, and Three.js for optical see-through Android XR glasses (XREAL AURA) with Bluetooth gamepad and keyboard fallback."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='none' stroke='%2300f5ff' stroke-width='6'/%3E%3Cpolygon points='32,14 48,32 32,50 16,32' fill='%23ff4d6a'/%3E%3C/svg%3E"
+    />
+    <title>AURA Arena — Mixed-Reality Monster Fighter</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="scene-container" aria-label="3D Mixed-Reality Battle Arena"></div>
+
+    <!-- Optional WebXR DOM overlay container -->
+    <div id="xr-overlay" class="xr-overlay" hidden>
+      <div class="xr-overlay-bar">
+        <button id="xr-recenter-btn" class="hud-btn hud-btn-ghost" type="button">
+          Recenter
+        </button>
+        <button id="xr-exit-btn" class="hud-btn hud-btn-danger" type="button">
+          Exit AR
+        </button>
+      </div>
+    </div>
+
+    <!-- Desktop / Pre-XR UI Shell -->
+    <div id="ui-shell" class="ui-shell">
+      <!-- Top bar during active match -->
+      <header id="match-toolbar" class="match-toolbar" hidden>
+        <div class="toolbar-left">
+          <span id="gamepad-indicator" class="status-chip">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="gamepad-text">No Gamepad · Keyboard Ready</span>
+          </span>
+        </div>
+        <div class="toolbar-actions">
+          <button id="toolbar-recenter-btn" class="hud-btn hud-btn-ghost" type="button">
+            Recenter <kbd>R</kbd>
+          </button>
+          <button id="toolbar-restart-btn" class="hud-btn hud-btn-ghost" type="button">
+            Restart
+          </button>
+          <button id="toolbar-mute-btn" class="hud-btn hud-btn-ghost" type="button">
+            Mute <kbd>M</kbd>
+          </button>
+          <button id="toolbar-controls-btn" class="hud-btn hud-btn-ghost" type="button">
+            Controls <kbd>?</kbd>
+          </button>
+          <button id="toolbar-ar-btn" class="hud-btn hud-btn-primary" type="button">
+            Enter AR
+          </button>
+        </div>
+      </header>
+
+      <!-- Clean Launch Title (top + bottom edges so center 3D arena stays unobstructed) -->
+      <section id="title-overlay" class="title-overlay" aria-label="Game Start">
+        <div class="title-header">
+          <h1 class="game-title">AURA ARENA</h1>
+          <p class="game-subtitle">
+            Optical See-Through Monster Fighter · WebXR <code>immersive-ar</code>
+          </p>
+        </div>
+
+        <div class="title-footer">
+          <p id="xr-status-text" class="xr-status-text">Checking WebXR AR support…</p>
+          <div class="cta-row">
+            <button id="enter-ar-btn" class="hud-btn hud-btn-primary hud-btn-lg" type="button">
+              Enter AR
+            </button>
+            <button id="play-desktop-btn" class="hud-btn hud-btn-secondary hud-btn-lg" type="button">
+              Play Desktop 3D
+            </button>
+          </div>
+          <p class="desktop-hint">
+            Drag to orbit · Scroll to zoom · Bluetooth Gamepad or Keyboard ready
+          </p>
+        </div>
+      </section>
+
+      <!-- Match-end floating action prompt -->
+      <div id="match-end-actions" class="match-end-actions" hidden>
+        <p id="match-end-label" class="match-end-label">MATCH COMPLETE</p>
+        <button id="rematch-btn" class="hud-btn hud-btn-primary hud-btn-lg" type="button">
+          Rematch <kbd>Enter</kbd>
+        </button>
+      </div>
+
+      <!-- Error / info toast -->
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- Collapsible controls strip anchored at bottom -->
+      <aside id="controls-strip" class="controls-strip" hidden>
+        <div class="controls-grid">
+          <div class="controls-group">
+            <span class="controls-label">Bluetooth Gamepad</span>
+            <div class="binding-row">
+              <span><b>L-Stick</b> Move</span>
+              <span><b>A</b> Light ×3</span>
+              <span><b>X</b> Heavy</span>
+              <span><b>B</b> Dash</span>
+              <span><b>L1/LB</b> Block/Parry</span>
+              <span><b>R1/Y</b> Special</span>
+              <span><b>Start/Select</b> Recenter</span>
+            </div>
+          </div>
+          <div class="controls-divider" aria-hidden="true"></div>
+          <div class="controls-group">
+            <span class="controls-label">Keyboard Fallback</span>
+            <div class="binding-row">
+              <span><kbd>WASD</kbd>/<kbd>Arrows</kbd> Move</span>
+              <span><kbd>J</kbd> Light ×3</span>
+              <span><kbd>K</kbd> Heavy</span>
+              <span><kbd>Space</kbd> Dash</span>
+              <span><kbd>L</kbd> Block/Parry</span>
+              <span><kbd>U</kbd> Special</span>
+              <span><kbd>R</kbd> Recenter</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
