@@ -39,6 +39,18 @@ interface CalloutEntry {
   baseH: number;
 }
 
+interface ShatterShard {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  life: number;
+  maxLife: number;
+}
+
 export type DamageNumberStyle = 'normal' | 'heavy' | 'enemy' | 'heal';
 
 export class VfxSystem {
@@ -47,12 +59,25 @@ export class VfxSystem {
   private readonly shockwaves: ShockwaveEntry[] = [];
   private readonly pillars: PillarEntry[] = [];
   private readonly callouts: CalloutEntry[] = [];
+  private readonly shards: ShatterShard[] = [];
   private readonly calloutTextures = new Map<string, THREE.CanvasTexture>();
+
+  private readonly clashGroup = new THREE.Group();
+  private readonly clashBeam: THREE.Mesh;
+  private readonly clashBeamMat: THREE.MeshBasicMaterial;
+  private readonly clashOrb: THREE.Mesh;
+  private readonly clashOrbMat: THREE.MeshBasicMaterial;
+
+  private readonly spotlight: THREE.Mesh;
+  private readonly spotlightMat: THREE.MeshBasicMaterial;
+  private spotlightActive = false;
 
   private sparkCursor = 0;
   private shockwaveCursor = 0;
   private pillarCursor = 0;
   private calloutCursor = 0;
+  private shardCursor = 0;
+  private elapsed = 0;
 
   constructor() {
     // 1. Pooled emissive spark shards
@@ -153,6 +178,137 @@ export class VfxSystem {
         baseW: 0.46,
         baseH: 0.115,
       });
+    }
+
+    // 5. Hologram Shatter KO prism shard pool (32 tumbling shards)
+    const shardGeo = new THREE.TetrahedronGeometry(0.032, 0);
+    for (let i = 0; i < 32; i += 1) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(shardGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.shards.push({
+        mesh,
+        mat,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        life: 0,
+        maxLife: 1.4,
+      });
+    }
+
+    // 6. Spark Clash beam & pulsing intersection orb
+    this.clashGroup.visible = false;
+    this.clashBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xffe44d,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const beamGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 10, 1, true);
+    beamGeo.rotateZ(Math.PI / 2);
+    this.clashBeam = new THREE.Mesh(beamGeo, this.clashBeamMat);
+
+    this.clashOrbMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.clashOrb = new THREE.Mesh(new THREE.IcosahedronGeometry(0.085, 1), this.clashOrbMat);
+    this.clashGroup.add(this.clashBeam, this.clashOrb);
+    this.group.add(this.clashGroup);
+
+    // 7. Victory spotlight beam cone
+    const spotGeo = new THREE.CylinderGeometry(0.11, 0.24, 0.92, 24, 1, true);
+    spotGeo.translate(0, 0.46, 0);
+    this.spotlightMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5ff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.spotlight = new THREE.Mesh(spotGeo, this.spotlightMat);
+    this.spotlight.visible = false;
+    this.group.add(this.spotlight);
+  }
+
+  public setClashBeam(
+    active: boolean,
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    balance: number,
+  ): void {
+    this.clashGroup.visible = active;
+    if (!active) return;
+
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const len = Math.max(0.12, Math.hypot(dx, dz));
+    const midX = (x1 + x2) * 0.5;
+    const midZ = (z1 + z2) * 0.5;
+
+    this.clashBeam.position.set(midX, 0.19, midZ);
+    this.clashBeam.rotation.y = -Math.atan2(dz, dx);
+    this.clashBeam.scale.set(len, 1 + Math.sin(this.elapsed * 42) * 0.25, 1 + Math.cos(this.elapsed * 42) * 0.25);
+
+    const t = 0.5 - Math.max(-0.9, Math.min(0.9, balance)) * 0.35;
+    this.clashOrb.position.set(x1 + dx * t, 0.19, z1 + dz * t);
+    const orbScale = 0.9 + Math.sin(this.elapsed * 38) * 0.28;
+    this.clashOrb.scale.setScalar(orbScale);
+    this.clashOrb.rotation.y = this.elapsed * 6.5;
+    this.clashOrb.rotation.x = this.elapsed * 4.2;
+    this.clashBeamMat.color.setHex(balance > 0.2 ? 0x00f5ff : balance < -0.2 ? 0xff4b66 : 0xffe44d);
+  }
+
+  public spawnHoloShatter(x: number, z: number, primaryHex: number, trimHex: number): void {
+    for (let i = 0; i < 32; i += 1) {
+      const shard = this.shards[this.shardCursor];
+      this.shardCursor = (this.shardCursor + 1) % this.shards.length;
+
+      const angle = (i / 32) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const speed = 0.55 + Math.random() * 1.35;
+      shard.vx = Math.cos(angle) * speed;
+      shard.vy = 0.8 + Math.random() * 1.55;
+      shard.vz = Math.sin(angle) * speed;
+      shard.rx = (Math.random() - 0.5) * 14;
+      shard.ry = (Math.random() - 0.5) * 14;
+      shard.maxLife = 1.15 + Math.random() * 0.55;
+      shard.life = shard.maxLife;
+      shard.mat.color.setHex(i % 3 === 0 ? 0xffffff : i % 2 === 0 ? primaryHex : trimHex);
+      shard.mat.opacity = 1;
+      shard.mesh.position.set(
+        x + (Math.random() - 0.5) * 0.12,
+        0.1 + Math.random() * 0.22,
+        z + (Math.random() - 0.5) * 0.12,
+      );
+      shard.mesh.scale.setScalar(0.65 + Math.random() * 0.9);
+      shard.mesh.visible = true;
+    }
+  }
+
+  public setVictorySpotlight(active: boolean, x: number, z: number, colorHex: number): void {
+    this.spotlightActive = active;
+    this.spotlight.visible = active;
+    if (active) {
+      this.spotlight.position.set(x, 0.01, z);
+      this.spotlightMat.color.setHex(colorHex);
+      this.spotlightMat.opacity = 0.34;
     }
   }
 
@@ -357,6 +513,34 @@ export class VfxSystem {
   }
 
   public update(dt: number): void {
+    this.elapsed += dt;
+
+    if (this.spotlightActive) {
+      this.spotlightMat.opacity = 0.26 + Math.sin(this.elapsed * 3.8) * 0.09;
+    }
+
+    for (const sh of this.shards) {
+      if (sh.life <= 0) continue;
+      sh.life -= dt;
+      if (sh.life <= 0) {
+        sh.mesh.visible = false;
+        continue;
+      }
+      sh.vy -= 3.2 * dt;
+      sh.mesh.position.x += sh.vx * dt;
+      sh.mesh.position.y += sh.vy * dt;
+      sh.mesh.position.z += sh.vz * dt;
+      if (sh.mesh.position.y < 0.02) {
+        sh.mesh.position.y = 0.02;
+        sh.vy = Math.abs(sh.vy) * 0.42;
+        sh.vx *= 0.72;
+        sh.vz *= 0.72;
+      }
+      sh.mesh.rotation.x += sh.rx * dt;
+      sh.mesh.rotation.y += sh.ry * dt;
+      sh.mat.opacity = Math.min(1, sh.life / (sh.maxLife * 0.5));
+    }
+
     for (const s of this.sparks) {
       if (s.life <= 0) continue;
       s.life -= dt;

@@ -1,4 +1,9 @@
-export type MonsterKey = 'volt-lynx' | 'magma-rex' | 'aegis-golem' | 'zephyr-mantis';
+export type MonsterKey =
+  | 'volt-lynx'
+  | 'magma-rex'
+  | 'aegis-golem'
+  | 'zephyr-mantis'
+  | 'chrono-titan';
 
 export interface MonsterPalette {
   readonly armorHex: number;
@@ -17,6 +22,8 @@ export interface MonsterConfig {
   readonly name: string;
   readonly title: string;
   readonly specialName: string;
+  readonly isBoss?: boolean;
+  readonly scale?: number;
   readonly maxHp: number;
   readonly moveSpeedMult: number;
   readonly dashSpeedMult: number;
@@ -134,6 +141,34 @@ export const MONSTER_ROSTER: Record<MonsterKey, MonsterConfig> = {
       hudSecondaryCss: '#e4ffff',
     },
   },
+  'chrono-titan': {
+    key: 'chrono-titan',
+    name: 'CHRONO-TITAN',
+    title: 'Kaiju Apex Boss',
+    specialName: 'CHRONO NOVA PULSE',
+    isBoss: true,
+    scale: 1.36,
+    maxHp: 170,
+    moveSpeedMult: 0.88,
+    dashSpeedMult: 0.90,
+    staminaRegenMult: 1.08,
+    damageMult: 1.18,
+    knockbackMult: 1.25,
+    reachMult: 1.18,
+    parryWindowBonus: 0,
+    heavyFootstep: true,
+    palette: {
+      armorHex: 0xf4dcff,
+      accentHex: 0xd048ff,
+      coreHex: 0xffd94a,
+      rimHex: 0xff5ce6,
+      trimHex: 0xffffff,
+      crackHex: 0xffb830,
+      trailHex: 0xff62f0,
+      hudPrimaryCss: '#e458ff',
+      hudSecondaryCss: '#ffd94a',
+    },
+  },
 };
 
 export const MONSTER_LIST: MonsterConfig[] = [
@@ -143,9 +178,14 @@ export const MONSTER_LIST: MonsterConfig[] = [
   MONSTER_ROSTER['zephyr-mantis'],
 ];
 
+export const ALL_MONSTER_LIST: MonsterConfig[] = [
+  ...MONSTER_LIST,
+  MONSTER_ROSTER['chrono-titan'],
+];
+
 /**
  * Returns the 3 other fighters ordered in ascending Arcade Ladder difficulty,
- * ensuring a heavy titan (`magma-rex` or `aegis-golem`) caps Stage 3 as the boss.
+ * ensuring a heavy titan (`magma-rex` or `aegis-golem`) caps Stage 3 before the boss.
  */
 export function getArcadeOpponents(playerKey: MonsterKey): MonsterKey[] {
   const order: MonsterKey[] =

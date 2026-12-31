@@ -94,6 +94,8 @@ export class MonsterRig {
   private readonly overdriveRingMat: THREE.MeshBasicMaterial;
   private readonly dizzyGroup = new THREE.Group();
   private readonly coreGlowSprite: THREE.Sprite;
+  private readonly bossArmorRing: THREE.Mesh;
+  private readonly bossArmorRingMat: THREE.MeshBasicMaterial;
 
   private readonly fresnelMaterials: THREE.ShaderMaterial[] = [];
   private readonly coreMaterial: THREE.MeshStandardMaterial;
@@ -105,6 +107,8 @@ export class MonsterRig {
   private afterimageSpawnCooldown = 0;
   private afterimageCursor = 0;
   private wasAttacking = false;
+  private tauntTimer = 0;
+  private shattered = false;
 
   private readonly tmpTip = new THREE.Vector3();
   private readonly tmpBase = new THREE.Vector3();
@@ -116,11 +120,16 @@ export class MonsterRig {
 
     const config = MONSTER_ROSTER[monsterKey];
     const p = config.palette;
-    const isTall = monsterKey === 'magma-rex' || monsterKey === 'aegis-golem';
+    const isTall =
+      monsterKey === 'magma-rex' || monsterKey === 'aegis-golem' || monsterKey === 'chrono-titan';
 
     this.audioAnchor.position.set(0, 0.16, 0);
     this.root.add(this.audioAnchor);
     this.root.add(this.bodyPivot);
+
+    if (config.scale && config.scale !== 1) {
+      this.bodyPivot.scale.setScalar(config.scale);
+    }
 
     // Custom Micro-OLED Fresnel armor materials (high ambient floor + razor-sharp rim glow + battle-damage cracks)
     const armorMat = this.trackFresnel(
@@ -180,7 +189,26 @@ export class MonsterRig {
       case 'zephyr-mantis':
         this.buildZephyrMantis(armorMat, accentMat, this.coreMaterial, trimMat);
         break;
+      case 'chrono-titan':
+        this.buildChronoTitan(armorMat, accentMat, this.coreMaterial, trimMat);
+        break;
     }
+
+    // Boss Core Armor shell ring (visible while fighter.bossArmor > 0)
+    const bossRingGeo = new THREE.IcosahedronGeometry(0.24, 1);
+    this.bossArmorRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe44d,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.bossArmorRing = new THREE.Mesh(bossRingGeo, this.bossArmorRingMat);
+    this.bossArmorRing.position.set(0, 0.18, 0);
+    this.bossArmorRing.visible = false;
+    this.bodyPivot.add(this.bossArmorRing);
+    this.disposables.push(bossRingGeo, this.bossArmorRingMat);
 
     // Ribbon plasma weapon trails attached in arena local space
     this.leftTrail = new RibbonTrail(p.trailHex, arenaContainer);
@@ -810,6 +838,121 @@ export class MonsterRig {
     this.buildArticulatedLegs(armorMat, accentMat, trimMat, -0.038, 0.098, 0.022, 0.018, 0.052);
   }
 
+  private buildChronoTitan(
+    armorMat: THREE.Material,
+    accentMat: THREE.Material,
+    coreMat: THREE.Material,
+    trimMat: THREE.Material,
+  ): void {
+    // Towering Kaiju Apex Boss silhouette (scaled by config.scale ~1.36x)
+    this.torso.position.set(0, 0.215, 0);
+    this.bodyPivot.add(this.torso);
+
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.068, 0.145, 8), armorMat);
+    chest.position.set(0, 0.015, 0);
+    this.torso.add(chest);
+
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.088, 0.095), accentMat);
+    plate.position.set(0, 0.042, 0.024);
+    this.torso.add(plate);
+
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 1), coreMat);
+    core.position.set(0, 0.032, 0.072);
+    this.torso.add(core);
+
+    // Twin rotating golden-violet chrono halo rings behind back
+    this.orbitExtras.position.set(0, 0.06, -0.092);
+    const halo1 = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.008, 8, 32), trimMat);
+    this.orbitExtras.add(halo1);
+    const halo2 = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.007, 8, 24), coreMat);
+    halo2.rotation.y = Math.PI * 0.35;
+    this.orbitExtras.add(halo2);
+    for (let i = 0; i < 6; i += 1) {
+      const ang = (i / 6) * Math.PI * 2;
+      const spoke = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.055, 4), accentMat);
+      spoke.position.set(Math.cos(ang) * 0.155, Math.sin(ang) * 0.155, 0);
+      spoke.rotation.z = ang - Math.PI / 2;
+      this.orbitExtras.add(spoke);
+    }
+    this.torso.add(this.orbitExtras);
+
+    // Horned crystal crown head
+    this.headGroup.position.set(0, 0.125, 0.015);
+    const skull = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.064, 0.076), armorMat);
+    this.headGroup.add(skull);
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.018, 0.022), coreMat);
+    visor.position.set(0, 0.008, 0.038);
+    this.headGroup.add(visor);
+
+    for (const side of [-1, 1] as const) {
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.082, 5), trimMat);
+      horn.position.set(side * 0.044, 0.056, -0.008);
+      horn.rotation.z = -side * 0.38;
+      this.headGroup.add(horn);
+    }
+
+    this.jaw.position.set(0, -0.024, 0.02);
+    const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.022, 0.044), accentMat);
+    jawMesh.position.set(0, -0.005, 0.016);
+    this.jaw.add(jawMesh);
+    this.headGroup.add(this.jaw);
+    this.torso.add(this.headGroup);
+
+    // Broad shoulder plasma pylons & oversized gauntlets
+    this.leftArm.position.set(-0.128, 0.052, 0.008);
+    this.rightArm.position.set(0.128, 0.052, 0.008);
+    this.leftForearm.position.set(-0.012, -0.062, 0.01);
+    this.rightForearm.position.set(0.012, -0.062, 0.01);
+
+    for (const [arm, forearm, side, baseNode, tipNode] of [
+      [this.leftArm, this.leftForearm, -1, this.leftWeaponBase, this.leftWeaponTip],
+      [this.rightArm, this.rightForearm, 1, this.rightWeaponBase, this.rightWeaponTip],
+    ] as const) {
+      const shoulder = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.068, 0.078), trimMat);
+      shoulder.position.set(side * 0.018, 0.028, 0);
+      arm.add(shoulder);
+
+      const pylon = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.068, 4), coreMat);
+      pylon.position.set(side * 0.032, 0.078, -0.01);
+      pylon.rotation.z = -side * 0.25;
+      arm.add(pylon);
+
+      const bicep = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.024, 0.068, 6), armorMat);
+      bicep.position.set(side * 0.01, -0.032, 0.006);
+      arm.add(bicep);
+
+      const gauntlet = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.088, 0.074), accentMat);
+      gauntlet.position.set(side * 0.018, -0.024, 0.026);
+      forearm.add(gauntlet);
+
+      const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.028, 0.034), coreMat);
+      knuckle.position.set(side * 0.018, -0.048, 0.062);
+      forearm.add(knuckle);
+
+      baseNode.position.set(side * 0.018, 0.012, 0.055);
+      tipNode.position.set(side * 0.018, -0.068, 0.082);
+      forearm.add(baseNode, tipNode);
+      arm.add(forearm);
+      this.torso.add(arm);
+    }
+
+    this.buildArticulatedLegs(armorMat, accentMat, trimMat, -0.058, 0.115, 0.052, 0.046, 0.076);
+  }
+
+  public triggerTaunt(duration: number = 0.65): void {
+    this.tauntTimer = duration;
+  }
+
+  public setShattered(shattered: boolean): void {
+    this.shattered = shattered;
+    this.bodyPivot.visible = !shattered;
+    if (shattered) {
+      this.leftTrail.clear();
+      this.rightTrail.clear();
+    }
+  }
+
   private buildArticulatedLegs(
     armorMat: THREE.Material,
     accentMat: THREE.Material,
@@ -851,6 +994,18 @@ export class MonsterRig {
     this.root.position.set(fighter.x, 0, fighter.z);
     this.root.rotation.y = fighter.facingAngle;
 
+    if (this.shattered) {
+      this.bodyPivot.visible = false;
+      this.leftTrail.update(dt, false);
+      this.rightTrail.update(dt, false);
+      return;
+    }
+    this.bodyPivot.visible = true;
+
+    if (this.tauntTimer > 0) {
+      this.tauntTimer = Math.max(0, this.tauntTimer - dt);
+    }
+
     // Reset baseline transforms before applying state animation
     this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
@@ -868,14 +1023,17 @@ export class MonsterRig {
     this.tailOrSpines.rotation.set(0, 0, 0);
 
     // Passive archetype idle accents
-    this.orbitExtras.rotation.z = time * 1.25;
+    this.orbitExtras.rotation.z = time * (this.monsterKey === 'chrono-titan' ? 0.9 : 1.25);
     if (this.monsterKey === 'zephyr-mantis') {
       const flutter = Math.sin(time * 24) * 0.28;
       this.leftWing.rotation.y = 0.25 + flutter;
       this.rightWing.rotation.y = -0.25 - flutter;
     }
 
-    const isHeavyArchetype = this.monsterKey === 'magma-rex' || this.monsterKey === 'aegis-golem';
+    const isHeavyArchetype =
+      this.monsterKey === 'magma-rex' ||
+      this.monsterKey === 'aegis-golem' ||
+      this.monsterKey === 'chrono-titan';
     const breathe = Math.sin(time * (isHeavyArchetype ? 3.2 : 4.5));
     const speed = Math.hypot(fighter.vx, fighter.vz);
 
@@ -888,6 +1046,16 @@ export class MonsterRig {
     let showDizzy = false;
     let emissiveBoost = 0;
     let trailActive = false;
+
+    if (this.tauntTimer > 0 && (fighter.state === 'idle' || fighter.state === 'move')) {
+      const lift = Math.sin((this.tauntTimer / 0.65) * Math.PI);
+      this.bodyPivot.position.y = lift * 0.032;
+      this.torso.rotation.x = -0.24 * lift;
+      this.leftArm.rotation.x = -1.75 * lift;
+      this.rightArm.rotation.x = -1.75 * lift;
+      this.jaw.rotation.x = 0.55 * lift;
+      emissiveBoost = 0.72 * lift;
+    }
 
     switch (fighter.state) {
       case 'idle': {
@@ -1066,6 +1234,19 @@ export class MonsterRig {
         this.rightArm.rotation.z = 0.45;
         break;
       }
+      case 'clash': {
+        this.bodyPivot.position.y = -0.022;
+        this.bodyPivot.position.z = Math.sin(time * 38) * 0.012;
+        this.torso.rotation.x = 0.42;
+        this.leftArm.rotation.x = -1.65;
+        this.rightArm.rotation.x = -1.65;
+        this.leftForearm.rotation.x = -0.35;
+        this.rightForearm.rotation.x = -0.35;
+        this.jaw.rotation.x = 0.45;
+        emissiveBoost = 0.9 + Math.sin(time * 32) * 0.3;
+        trailActive = true;
+        break;
+      }
       case 'hitstun': {
         this.torso.rotation.x = -0.44;
         this.headGroup.rotation.x = -0.3;
@@ -1200,6 +1381,15 @@ export class MonsterRig {
       const odScale = 0.92 + Math.sin(time * 12) * 0.14;
       this.overdriveRing.scale.setScalar(odScale);
       this.overdriveRingMat.opacity = 0.62 + Math.sin(time * 18) * 0.28;
+    }
+
+    this.bossArmorRing.visible = fighter.isBoss && fighter.bossArmor > 0 && fighter.state !== 'ko';
+    if (this.bossArmorRing.visible) {
+      const ratio = fighter.bossMaxArmor > 0 ? fighter.bossArmor / fighter.bossMaxArmor : 1;
+      this.bossArmorRing.rotation.y = time * 1.1;
+      this.bossArmorRing.rotation.x = Math.sin(time * 0.9) * 0.25;
+      this.bossArmorRingMat.color.setHex(fighter.bossPhase === 2 ? 0xff5ce6 : 0xffe44d);
+      this.bossArmorRingMat.opacity = 0.18 + ratio * 0.34;
     }
 
     this.dizzyGroup.visible = showDizzy;

@@ -36,7 +36,14 @@ export const INPUT_BUFFER_TIME = 0.14;
 
 export type FighterId = 'player' | 'ai';
 
-export type GameMode = 'duel' | 'arcade' | 'training';
+export type GameMode =
+  | 'duel'
+  | 'arcade'
+  | 'survival'
+  | 'boss'
+  | 'versus'
+  | 'exhibition'
+  | 'training';
 
 export type TrainingDummyBehavior =
   | 'passive'
@@ -55,6 +62,7 @@ export type FighterActionState =
   | 'special_attack'
   | 'dash'
   | 'block'
+  | 'clash'
   | 'hitstun'
   | 'guard_broken'
   | 'staggered'
@@ -62,7 +70,7 @@ export type FighterActionState =
   | 'ko'
   | 'victory';
 
-export type AttackKind = 'light1' | 'light2' | 'light3' | 'heavy' | 'special';
+export type AttackKind = 'light1' | 'light2' | 'light3' | 'launcher' | 'heavy' | 'special';
 
 export type MatchPhase = 'title' | 'round_intro' | 'fighting' | 'round_end' | 'match_end';
 
@@ -144,6 +152,25 @@ export const ATTACK_SPECS: Record<AttackKind, AttackSpec> = {
     specialGainHurt: 9,
     hitstunDuration: 0.36,
   },
+  launcher: {
+    kind: 'launcher',
+    staminaCost: 18,
+    specialCost: 0,
+    windup: 0.16,
+    active: 0.13,
+    recovery: 0.34,
+    damage: 18,
+    chipDamage: 9,
+    range: 0.44,
+    arcCos: 0.25,
+    knockback: 2.15,
+    hitStop: 0.085,
+    guardBreak: true,
+    lungeSpeed: 0.95,
+    specialGainHit: 18,
+    specialGainHurt: 11,
+    hitstunDuration: 0.42,
+  },
   heavy: {
     kind: 'heavy',
     staminaCost: 24,
@@ -184,6 +211,31 @@ export const ATTACK_SPECS: Record<AttackKind, AttackSpec> = {
   },
 };
 
+export type RemappableAction =
+  | 'light'
+  | 'dash'
+  | 'heavy'
+  | 'specialAlt'
+  | 'block'
+  | 'special'
+  | 'select'
+  | 'start'
+  | 'place';
+
+export type GamepadBindings = Record<RemappableAction, number>;
+
+export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindings = {
+  light: 0,
+  dash: 1,
+  heavy: 2,
+  specialAlt: 3,
+  block: 4,
+  special: 5,
+  select: 8,
+  start: 9,
+  place: 10,
+};
+
 export interface FloorDangerZone {
   id: string;
   x: number;
@@ -198,7 +250,7 @@ export interface FloorDangerZone {
 
 export interface SpecialHazard {
   id: number;
-  owner: FighterId;
+  owner: FighterId | 'arena';
   x: number;
   z: number;
   radius: number;
@@ -207,6 +259,24 @@ export interface SpecialHazard {
   erupted: boolean;
   damage: number;
   knockback: number;
+}
+
+export interface ArenaOrb {
+  id: number;
+  x: number;
+  z: number;
+  kind: 'special' | 'shield';
+  age: number;
+  ttl: number;
+}
+
+export interface ClashState {
+  active: boolean;
+  timer: number;
+  duration: number;
+  balance: number;
+  x: number;
+  z: number;
 }
 
 export interface FighterInput {
@@ -252,6 +322,7 @@ export type CombatEvent =
       y: number;
       z: number;
       heavy: boolean;
+      counter?: boolean;
     }
   | {
       type: 'blocked';
@@ -293,6 +364,24 @@ export type CombatEvent =
       z: number;
     }
   | {
+      type: 'dash_cancel';
+      fighter: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'clash_start';
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'clash_resolve';
+      winner: FighterId;
+      loser: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
       type: 'special_unleash';
       attacker: FighterId;
       monsterKey: MonsterKey;
@@ -309,7 +398,7 @@ export type CombatEvent =
     }
   | {
       type: 'hazard_erupt';
-      owner: FighterId;
+      owner: FighterId | 'arena';
       x: number;
       z: number;
       radius: number;
@@ -326,6 +415,39 @@ export type CombatEvent =
       attacker: FighterId;
       defender: FighterId;
       angle: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'shock_pylon';
+      fighter: FighterId;
+      angle: number;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'orb_pickup';
+      fighter: FighterId;
+      kind: 'special' | 'shield';
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'chain_lightning';
+      attacker: FighterId;
+      defender: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'boss_armor_break';
+      fighter: FighterId;
+      x: number;
+      z: number;
+    }
+  | {
+      type: 'boss_phase2';
+      fighter: FighterId;
       x: number;
       z: number;
     }

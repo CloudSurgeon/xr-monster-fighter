@@ -23,7 +23,16 @@ export type SoundId =
   | 'magmaErupt'
   | 'prismNova'
   | 'scytheVortex'
-  | 'placeLock';
+  | 'placeLock'
+  | 'clashLock'
+  | 'clashWin'
+  | 'counterHit'
+  | 'orbPickup'
+  | 'shockStun'
+  | 'bossPhase'
+  | 'uiMove'
+  | 'uiConfirm'
+  | 'shatterKO';
 
 export type AudioSourceSlot = 'player' | 'ai' | 'arena';
 
@@ -459,6 +468,102 @@ export class SpatialAudioEngine {
         const note = t < 0.1 ? 660 : 990;
         const env = Math.exp(-((t % 0.12) * 26));
         return Math.sin(2 * Math.PI * note * t) * env * 0.5;
+      }),
+    );
+
+    // Spark Clash lock metallic ring + electric buzz
+    this.buffers.set(
+      'clashLock',
+      makeBuffer(0.38, (i, t) => {
+        const env = Math.exp(-t * 6.5);
+        const clang =
+          Math.sin(2 * Math.PI * 1120 * t) * 0.4 +
+          Math.sin(2 * Math.PI * 1680 * t) * 0.35 +
+          noise(i) * 0.35 * Math.exp(-t * 14);
+        return Math.tanh(clang * 1.5) * env * 0.8;
+      }),
+    );
+
+    // Spark Clash winner burst
+    this.buffers.set(
+      'clashWin',
+      makeBuffer(0.45, (i, t) => {
+        const env = Math.exp(-t * 4.5);
+        const boom = Math.sin(2 * Math.PI * (180 - t * 220) * t) * 0.55;
+        const shimmer = Math.sin(2 * Math.PI * (640 + t * 900) * t) * 0.35 + noise(i) * 0.25 * Math.exp(-t * 10);
+        return Math.tanh((boom + shimmer) * 1.4) * env * 0.85;
+      }),
+    );
+
+    // Counter-Hit crisp high snap
+    this.buffers.set(
+      'counterHit',
+      makeBuffer(0.22, (i, t) => {
+        const env = Math.exp(-t * 14);
+        const snap = Math.sin(2 * Math.PI * (920 - t * 1800) * t) * 0.55 + noise(i) * 0.5;
+        return Math.tanh(snap * 1.6) * env * 0.85;
+      }),
+    );
+
+    // Energy Orb pickup chime
+    this.buffers.set(
+      'orbPickup',
+      makeBuffer(0.32, (_i, t) => {
+        const f = t < 0.08 ? 659 : t < 0.16 ? 880 : 1318;
+        const env = Math.exp(-t * 9.5);
+        return Math.sin(2 * Math.PI * f * t) * env * 0.55;
+      }),
+    );
+
+    // Storm Deck shock pylon zap
+    this.buffers.set(
+      'shockStun',
+      makeBuffer(0.36, (i, t) => {
+        const env = Math.exp(-t * 7);
+        const zap = Math.sign(Math.sin(2 * Math.PI * (140 + Math.sin(t * 90) * 60) * t)) * 0.3 + noise(i) * 0.55;
+        return zap * env * 0.72;
+      }),
+    );
+
+    // Boss Phase 2 enrage chord + drop
+    this.buffers.set(
+      'bossPhase',
+      makeBuffer(0.75, (i, t) => {
+        const env = Math.exp(-t * 2.8);
+        const sub = Math.sin(2 * Math.PI * (92 - t * 38) * t) * 0.65;
+        const horn = Math.sin(2 * Math.PI * 220 * t) * 0.25 + Math.sin(2 * Math.PI * 330 * t) * 0.2;
+        return Math.tanh((sub + horn + noise(i) * 0.2 * Math.exp(-t * 6)) * 1.4) * env * 0.9;
+      }),
+    );
+
+    // Controller UI move tick
+    this.buffers.set(
+      'uiMove',
+      makeBuffer(0.06, (_i, t) => {
+        return Math.sin(2 * Math.PI * 840 * t) * Math.exp(-t * 55) * 0.32;
+      }),
+    );
+
+    // Controller UI confirm blip
+    this.buffers.set(
+      'uiConfirm',
+      makeBuffer(0.14, (_i, t) => {
+        const f = t < 0.055 ? 587 : 988;
+        return Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 24) * 0.42;
+      }),
+    );
+
+    // Final-round Hologram Shatter KO crystalline burst
+    this.buffers.set(
+      'shatterKO',
+      makeBuffer(0.78, (i, t) => {
+        const env = Math.exp(-t * 3.2);
+        const glass =
+          noise(i) * 0.55 * Math.exp(-t * 7) +
+          Math.sin(2 * Math.PI * (1480 - t * 900) * t) * 0.3 +
+          Math.sin(2 * Math.PI * (2240 + Math.sin(t * 48) * 180) * t) * 0.22;
+        const sub = Math.sin(2 * Math.PI * (110 - t * 55) * t) * 0.55 * Math.exp(-t * 5);
+        return Math.tanh((glass + sub) * 1.35) * env * 0.92;
       }),
     );
   }

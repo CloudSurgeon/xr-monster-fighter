@@ -1,12 +1,19 @@
 import * as THREE from 'three';
-import { GAMEPAD_DEADZONE, INPUT_BUFFER_TIME, createEmptyInput } from '../game/types';
+import {
+  DEFAULT_GAMEPAD_BINDINGS,
+  GAMEPAD_DEADZONE,
+  INPUT_BUFFER_TIME,
+  createEmptyInput,
+} from '../game/types';
 import type {
   FighterInput,
+  GamepadBindings,
   GamepadButtonReading,
   GamepadDeviceInfo,
   GamepadDiagnosticsSnapshot,
   HudInputTelemetry,
   RawKeyEventInfo,
+  RemappableAction,
   XRInputSourceInfo,
 } from '../game/types';
 
@@ -39,6 +46,38 @@ const PHANTOM_HID_ID_RE =
   /gpio|uinput|accelerometer|gyro|magnetometer|sensor|touchscreen|virtual|power\s*button|volume|headset|audio|media\s*control|keyboard/i;
 
 const AXIS_DELTA_ACTIVITY_THRESHOLD = 0.14;
+const BINDINGS_STORAGE_KEY = 'aura-arena-bindings-v1';
+
+function loadStoredBindings(): GamepadBindings {
+  const base: GamepadBindings = { ...DEFAULT_GAMEPAD_BINDINGS };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(BINDINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<RemappableAction, unknown>>;
+        for (const k of Object.keys(DEFAULT_GAMEPAD_BINDINGS) as RemappableAction[]) {
+          const val = parsed[k];
+          if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 31) {
+            base[k] = val;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage access errors in private/headless contexts
+  }
+  return base;
+}
+
+function saveStoredBindings(bindings: GamepadBindings): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(BINDINGS_STORAGE_KEY, JSON.stringify(bindings));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface DeadzoneVec2 {
   x: number;
@@ -68,9 +107,21 @@ export interface TriggeredInputItem {
 
 export interface InputPollResult {
   fighterInput: FighterInput;
+  player2Input: FighterInput;
+  player2GamepadConnected: boolean;
+  player2GamepadLabel: string;
   recenterRequested: boolean;
   restartRequested: boolean;
   startTapped: boolean;
+  pausePressed: boolean;
+  navUp: boolean;
+  navDown: boolean;
+  navLeft: boolean;
+  navRight: boolean;
+  navConfirm: boolean;
+  navBack: boolean;
+  clashTapP1: boolean;
+  clashTapP2: boolean;
   muteToggled: boolean;
   musicMuteToggled: boolean;
   placeModeToggled: boolean;
@@ -182,6 +233,19 @@ export class InputManager {
   };
 
   private deadzone = loadStoredDeadzone();
+  private bindings: GamepadBindings = loadStoredBindings();
+
+  private readonly prevButtonsP2: GamepadButtonSnapshot = {
+    light: false,
+    heavy: false,
+    dash: false,
+    block: false,
+    specialR1: false,
+    specialY: false,
+    select: false,
+    start: false,
+    l3: false,
+  };
 
   private keyLightQueued = false;
   private keyHeavyQueued = false;
@@ -202,10 +266,27 @@ export class InputManager {
   private keyScaleDownQueued = false;
   private keyScaleUpQueued = false;
 
+  // Player 2 keyboard fallback queues (used only when enablePlayer2 === true)
+  private p2KeyLightQueued = false;
+  private p2KeyHeavyQueued = false;
+  private p2KeyDashQueued = false;
+  private p2KeyBlockJustPressed = false;
+  private p2KeySpecialQueued = false;
+
+  // Edge-triggered menu nav repeat tracker
+  private prevNavX = 0;
+  private prevNavY = 0;
+  private navRepeatTimer = 0;
+
   private lightBufferTimer = 0;
   private heavyBufferTimer = 0;
   private dashBufferTimer = 0;
   private specialBufferTimer = 0;
+
+  private p2LightBufferTimer = 0;
+  private p2HeavyBufferTimer = 0;
+  private p2DashBufferTimer = 0;
+  private p2SpecialBufferTimer = 0;
 
   private startHoldTimer = 0;
   private startHoldTriggered = false;
@@ -219,6 +300,9 @@ export class InputManager {
   private lastActiveGamepad: Gamepad | null = null;
   private gamepadLabel = 'No Gamepad';
   private gamepadConnected = false;
+
+  private p2GamepadConnected = false;
+  private p2GamepadLabel = 'No P2 Pad';
 
   private connectedEventCount = 0;
   private readonly eventGamepads = new Map<number, Gamepad>();
@@ -301,6 +385,24 @@ export class InputManager {
     }
     this.lastDiagnostics.deadzone = this.deadzone;
     return this.deadzone;
+  }
+
+  public getBindings(): GamepadBindings {
+    return { ...this.bindings };
+  }
+
+  public setBinding(action: RemappableAction, buttonIndex: number): GamepadBindings {
+    if (Number.isInteger(buttonIndex) && buttonIndex >= 0 && buttonIndex <= 31) {
+      this.bindings[action] = buttonIndex;
+      saveStoredBindings(this.bindings);
+    }
+    return { ...this.bindings };
+  }
+
+  public resetBindings(): GamepadBindings {
+    this.bindings = { ...DEFAULT_GAMEPAD_BINDINGS };
+    saveStoredBindings(this.bindings);
+    return { ...this.bindings };
   }
 
   public setPreferredDeviceKey(key: string | null): void {
@@ -457,6 +559,10 @@ export class InputManager {
     this.heavyBufferTimer = 0;
     this.dashBufferTimer = 0;
     this.specialBufferTimer = 0;
+    this.p2LightBufferTimer = 0;
+    this.p2HeavyBufferTimer = 0;
+    this.p2DashBufferTimer = 0;
+    this.p2SpecialBufferTimer = 0;
   }
 
   public poll(
@@ -466,6 +572,7 @@ export class InputManager {
     placementActive: boolean = false,
     suspendGameplay: boolean = false,
     xrSession: XRSession | null = null,
+    enablePlayer2: boolean = false,
   ): InputPollResult {
     const collected = this.collectInputs(xrSession);
     const active = this.selectCandidate(collected.candidates);
@@ -477,6 +584,8 @@ export class InputManager {
     const triggeredInputs: TriggeredInputItem[] = [];
     let rawX = 0;
     let rawZ = 0;
+    let stickNavX = 0;
+    let stickNavY = 0;
     let scaleDelta = 0;
     let yawDelta = 0;
 
@@ -540,23 +649,28 @@ export class InputManager {
         }
         rawX += xrStickX;
         rawZ += xrStickY;
+        stickNavX = xrStickX;
+        stickNavY = xrStickY;
         rightStick = { x: xrStickX, y: xrStickY };
       } else {
         const stick = applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, this.deadzone);
         rawX += stick.x;
         rawZ += stick.y;
+        stickNavX = stick.x;
+        stickNavY = stick.y;
 
         rightStick = applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, this.deadzone);
 
-        light = this.isPressed(gp, 0); // A / South
-        dash = this.isPressed(gp, 1); // B / East
-        heavy = this.isPressed(gp, 2); // X / West
-        specialY = this.isPressed(gp, 3); // Y / North
-        block = this.isPressed(gp, 4); // L1 / LB
-        specialR1 = this.isPressed(gp, 5); // R1 / RB
-        select = this.isPressed(gp, 8); // Select / Back
-        start = this.isPressed(gp, 9); // Start / Menu
-        l3 = this.isPressed(gp, 10); // L3 stick click
+        const b = this.bindings;
+        light = this.isPressed(gp, b.light);
+        dash = this.isPressed(gp, b.dash);
+        heavy = this.isPressed(gp, b.heavy);
+        specialY = this.isPressed(gp, b.specialAlt);
+        block = this.isPressed(gp, b.block);
+        specialR1 = this.isPressed(gp, b.special);
+        select = this.isPressed(gp, b.select);
+        start = this.isPressed(gp, b.start);
+        l3 = this.isPressed(gp, b.place);
 
         dpadUp = this.isPressed(gp, 12);
         dpadDown = this.isPressed(gp, 13);
@@ -572,6 +686,11 @@ export class InputManager {
           if (hatY > 0.5 && hatY <= 1.05) dpadDown = true;
         }
       }
+
+      if (dpadUp) stickNavY = -1;
+      if (dpadDown) stickNavY = 1;
+      if (dpadLeft) stickNavX = -1;
+      if (dpadRight) stickNavX = 1;
 
       if (!suspendGameplay) {
         if (!placementActive) {
@@ -658,6 +777,150 @@ export class InputManager {
       if (this.xrSqueezeQueued) gpDashPressed = true;
     }
 
+    // Dual-Gamepad / Keyboard Player 2 input (only active in Versus mode)
+    let player2Input = createEmptyInput();
+    let clashTapP2 = false;
+    if (enablePlayer2) {
+      const p2Cand =
+        collected.candidates.find((c) => c.key !== (active?.key ?? '')) ?? null;
+      this.p2GamepadConnected = p2Cand !== null;
+      this.p2GamepadLabel = p2Cand ? this.formatGamepadLabel(p2Cand.id) : 'No P2 Pad';
+
+      let p2RawX = 0;
+      let p2RawZ = 0;
+      let p2Light = false;
+      let p2Heavy = false;
+      let p2Dash = false;
+      let p2BlockHeld = false;
+      let p2BlockJust = false;
+      let p2Special = false;
+
+      if (p2Cand && !suspendGameplay) {
+        const p2Gp = p2Cand.gamepad;
+        const p2Stick = applyRadialDeadzone(p2Gp.axes[0] ?? 0, p2Gp.axes[1] ?? 0, this.deadzone);
+        p2RawX += p2Stick.x;
+        p2RawZ += p2Stick.y;
+        if (this.isPressed(p2Gp, 12)) p2RawZ -= 1;
+        if (this.isPressed(p2Gp, 13)) p2RawZ += 1;
+        if (this.isPressed(p2Gp, 14)) p2RawX -= 1;
+        if (this.isPressed(p2Gp, 15)) p2RawX += 1;
+
+        const l = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.light);
+        const d = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.dash);
+        const h = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.heavy);
+        const sy = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.specialAlt);
+        const bk = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.block);
+        const sr = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.special);
+
+        p2Light = l && !this.prevButtonsP2.light;
+        p2Dash = d && !this.prevButtonsP2.dash;
+        p2Heavy = h && !this.prevButtonsP2.heavy;
+        p2BlockHeld = bk;
+        p2BlockJust = bk && !this.prevButtonsP2.block;
+        p2Special =
+          (sr && !this.prevButtonsP2.specialR1) || (sy && !this.prevButtonsP2.specialY);
+
+        this.prevButtonsP2.light = l;
+        this.prevButtonsP2.dash = d;
+        this.prevButtonsP2.heavy = h;
+        this.prevButtonsP2.block = bk;
+        this.prevButtonsP2.specialR1 = sr;
+        this.prevButtonsP2.specialY = sy;
+      } else {
+        this.prevButtonsP2.light = false;
+        this.prevButtonsP2.dash = false;
+        this.prevButtonsP2.heavy = false;
+        this.prevButtonsP2.block = false;
+        this.prevButtonsP2.specialR1 = false;
+        this.prevButtonsP2.specialY = false;
+      }
+
+      if (!suspendGameplay && !placementActive) {
+        if (this.keysDown.has('ArrowLeft')) p2RawX -= 1;
+        if (this.keysDown.has('ArrowRight')) p2RawX += 1;
+        if (this.keysDown.has('ArrowUp')) p2RawZ -= 1;
+        if (this.keysDown.has('ArrowDown')) p2RawZ += 1;
+
+        p2Light = p2Light || this.p2KeyLightQueued;
+        p2Heavy = p2Heavy || this.p2KeyHeavyQueued;
+        p2Dash = p2Dash || this.p2KeyDashQueued;
+        p2BlockJust = p2BlockJust || this.p2KeyBlockJustPressed;
+        p2BlockHeld = p2BlockHeld || this.keysDown.has('Numpad0') || this.keysDown.has('Semicolon');
+        p2Special = p2Special || this.p2KeySpecialQueued;
+
+        clashTapP2 = p2Light || p2Heavy || p2Dash || p2BlockJust || p2Special;
+
+        if (p2Light) this.p2LightBufferTimer = INPUT_BUFFER_TIME;
+        else this.p2LightBufferTimer = Math.max(0, this.p2LightBufferTimer - dt);
+        if (p2Heavy) this.p2HeavyBufferTimer = INPUT_BUFFER_TIME;
+        else this.p2HeavyBufferTimer = Math.max(0, this.p2HeavyBufferTimer - dt);
+        if (p2Dash) this.p2DashBufferTimer = INPUT_BUFFER_TIME;
+        else this.p2DashBufferTimer = Math.max(0, this.p2DashBufferTimer - dt);
+        if (p2Special) this.p2SpecialBufferTimer = INPUT_BUFFER_TIME;
+        else this.p2SpecialBufferTimer = Math.max(0, this.p2SpecialBufferTimer - dt);
+
+        const p2Mag = Math.hypot(p2RawX, p2RawZ);
+        if (p2Mag > 1) {
+          p2RawX /= p2Mag;
+          p2RawZ /= p2Mag;
+        }
+        const p2Proj = this.projectMovementToArena(p2RawX, p2RawZ, cameraWorldQuat, arenaWorldQuat);
+        player2Input = createEmptyInput();
+        player2Input.moveX = p2Proj.moveX;
+        player2Input.moveZ = p2Proj.moveZ;
+        player2Input.lightPressed = this.p2LightBufferTimer > 0;
+        player2Input.heavyPressed = this.p2HeavyBufferTimer > 0;
+        player2Input.dashPressed = this.p2DashBufferTimer > 0;
+        player2Input.blockHeld = p2BlockHeld;
+        player2Input.blockJustPressed = p2BlockJust;
+        player2Input.specialPressed = this.p2SpecialBufferTimer > 0;
+      }
+    } else {
+      this.p2GamepadConnected = false;
+      this.p2GamepadLabel = 'No P2 Pad';
+    }
+
+    // Menu navigation edge + hold-repeat tracking (works on both Gamepad & Keyboard)
+    let kbNavX = 0;
+    let kbNavY = 0;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) kbNavX -= 1;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) kbNavX += 1;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) kbNavY -= 1;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) kbNavY += 1;
+    const rawNavX = Math.abs(kbNavX) > 0 ? kbNavX : stickNavX;
+    const rawNavY = Math.abs(kbNavY) > 0 ? kbNavY : stickNavY;
+    const curNavX = rawNavX > 0.55 ? 1 : rawNavX < -0.55 ? -1 : 0;
+    const curNavY = rawNavY > 0.55 ? 1 : rawNavY < -0.55 ? -1 : 0;
+
+    let navLeft = false;
+    let navRight = false;
+    let navUp = false;
+    let navDown = false;
+    if (curNavX === 0 && curNavY === 0) {
+      this.navRepeatTimer = 0;
+    } else if (curNavX !== this.prevNavX || curNavY !== this.prevNavY) {
+      navLeft = curNavX < 0;
+      navRight = curNavX > 0;
+      navUp = curNavY < 0;
+      navDown = curNavY > 0;
+      this.navRepeatTimer = 0.28;
+    } else {
+      this.navRepeatTimer -= dt;
+      if (this.navRepeatTimer <= 0) {
+        navLeft = curNavX < 0;
+        navRight = curNavX > 0;
+        navUp = curNavY < 0;
+        navDown = curNavY > 0;
+        this.navRepeatTimer = 0.16;
+      }
+    }
+    this.prevNavX = curNavX;
+    this.prevNavY = curNavY;
+
+    const navConfirm = !suspendGameplay && (gpLightPressed || this.keyEnterQueued || this.keyLightQueued);
+    const navBack = !suspendGameplay && (gpDashPressed || this.keyEscapeQueued);
+    const pausePressed = !suspendGameplay && !placementActive && (gpStartTapped || this.keyEscapeQueued);
+
     let fighterInput = createEmptyInput();
     let confirmPressed = false;
     let cancelPressed = false;
@@ -668,6 +931,7 @@ export class InputManager {
     let opponentCyclePressed = false;
     let autoMeterTogglePressed = false;
     let practiceResetPosPressed = false;
+    let clashTapP1 = false;
 
     const testerTogglePressed = this.keyTesterToggleQueued;
     const muteToggled = this.keyMuteQueued;
@@ -689,10 +953,10 @@ export class InputManager {
       } else {
         let keyX = 0;
         let keyZ = 0;
-        if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) keyX -= 1;
-        if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) keyX += 1;
-        if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) keyZ -= 1;
-        if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) keyZ += 1;
+        if (this.keysDown.has('KeyA') || (!enablePlayer2 && this.keysDown.has('ArrowLeft'))) keyX -= 1;
+        if (this.keysDown.has('KeyD') || (!enablePlayer2 && this.keysDown.has('ArrowRight'))) keyX += 1;
+        if (this.keysDown.has('KeyW') || (!enablePlayer2 && this.keysDown.has('ArrowUp'))) keyZ -= 1;
+        if (this.keysDown.has('KeyS') || (!enablePlayer2 && this.keysDown.has('ArrowDown'))) keyZ += 1;
 
         rawX += keyX;
         rawZ += keyZ;
@@ -726,6 +990,18 @@ export class InputManager {
 
         if (gpRecenter) triggeredInputs.push({ label: 'Select · Recenter', source: 'gamepad', accent: '#d8f6ff' });
         else if (this.keyRecenterQueued) triggeredInputs.push({ label: 'R · Recenter', source: 'keyboard', accent: '#d8f6ff' });
+
+        clashTapP1 =
+          gpLightPressed ||
+          gpHeavyPressed ||
+          gpDashPressed ||
+          gpBlockJustPressed ||
+          gpSpecialPressed ||
+          this.keyLightQueued ||
+          this.keyHeavyQueued ||
+          this.keyDashQueued ||
+          this.keyBlockJustPressed ||
+          this.keySpecialQueued;
 
         if (gpLightPressed || this.keyLightQueued) {
           this.lightBufferTimer = INPUT_BUFFER_TIME;
@@ -789,14 +1065,31 @@ export class InputManager {
     this.keyTesterToggleQueued = false;
     this.keyScaleDownQueued = false;
     this.keyScaleUpQueued = false;
+    this.p2KeyLightQueued = false;
+    this.p2KeyHeavyQueued = false;
+    this.p2KeyDashQueued = false;
+    this.p2KeyBlockJustPressed = false;
+    this.p2KeySpecialQueued = false;
     this.xrSelectQueued = false;
     this.xrSqueezeQueued = false;
 
     return {
       fighterInput,
+      player2Input,
+      player2GamepadConnected: this.p2GamepadConnected,
+      player2GamepadLabel: this.p2GamepadLabel,
       recenterRequested,
       restartRequested,
       startTapped: suspendGameplay ? false : gpStartTapped,
+      pausePressed,
+      navUp,
+      navDown,
+      navLeft,
+      navRight,
+      navConfirm,
+      navBack,
+      clashTapP1,
+      clashTapP2,
       muteToggled,
       musicMuteToggled,
       placeModeToggled,
@@ -1422,6 +1715,26 @@ export class InputManager {
         case 'BracketRight':
         case 'Equal':
           this.keyScaleUpQueued = true;
+          break;
+        case 'Numpad1':
+        case 'Period':
+          this.p2KeyLightQueued = true;
+          break;
+        case 'Numpad2':
+        case 'Slash':
+          this.p2KeyHeavyQueued = true;
+          break;
+        case 'Numpad3':
+        case 'ShiftRight':
+          this.p2KeyDashQueued = true;
+          break;
+        case 'Numpad0':
+        case 'Semicolon':
+          this.p2KeyBlockJustPressed = true;
+          break;
+        case 'Numpad4':
+        case 'Quote':
+          this.p2KeySpecialQueued = true;
           break;
         default:
           break;

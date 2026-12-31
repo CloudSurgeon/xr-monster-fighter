@@ -52,9 +52,16 @@
             <span id="gamepad-text">No Gamepad</span>
             <span class="chip-tag">Test <kbd>T</kbd></span>
           </button>
+          <span id="p2-gamepad-chip" class="status-chip" hidden>
+            <span id="p2-gamepad-dot" class="status-dot" aria-hidden="true"></span>
+            <span id="p2-gamepad-text">No P2 Pad</span>
+          </span>
           <span id="mode-badge" class="mode-badge">DUEL</span>
         </div>
         <div class="toolbar-actions">
+          <button id="toolbar-pause-btn" class="hud-btn hud-btn-ghost" type="button">
+            Pause <kbd>Esc</kbd>
+          </button>
           <button id="toolbar-place-btn" class="hud-btn hud-btn-ghost" type="button">
             Place <span id="toolbar-scale-label">1.0×</span> <kbd>P</kbd>
           </button>
@@ -135,6 +142,10 @@
 
       <!-- Clean Launch Title (top + compact bottom dock keeping center 3D arena unobstructed) -->
       <section id="title-overlay" class="title-overlay" aria-label="Game Start">
+        <div id="records-pill" class="records-pill" aria-label="Best Records">
+          Wins <b id="rec-wins">0</b> · Combo <b id="rec-combo">0</b> · Wave <b id="rec-wave">0</b> · Titans <b id="rec-boss">0</b>
+        </div>
+
         <button id="title-controller-btn" class="hud-btn hud-btn-ghost title-corner-btn" type="button">
           <span id="title-pad-dot" class="status-dot" aria-hidden="true"></span>
           <span>Controller Test</span>
@@ -149,20 +160,54 @@
         </div>
 
         <div class="title-footer">
-          <!-- Mode Selector -->
+          <!-- Row 0: 7-Mode Selector -->
           <div class="selector-row" role="group" aria-label="Game Mode">
-            <button id="mode-duel-btn" class="seg-btn active" type="button" data-mode="duel">
-              Quick Duel
+            <button id="mode-duel-btn" class="seg-btn active" type="button" data-mode="duel">Duel</button>
+            <button id="mode-arcade-btn" class="seg-btn" type="button" data-mode="arcade">Arcade</button>
+            <button id="mode-survival-btn" class="seg-btn" type="button" data-mode="survival">Survival</button>
+            <button id="mode-boss-btn" class="seg-btn" type="button" data-mode="boss">Boss</button>
+            <button id="mode-versus-btn" class="seg-btn" type="button" data-mode="versus">2P VS</button>
+            <button id="mode-exhibition-btn" class="seg-btn" type="button" data-mode="exhibition">AI vs AI</button>
+            <button id="mode-training-btn" class="seg-btn" type="button" data-mode="training">Practice</button>
+          </div>
+
+          <!-- Row 1: 4-Arena Theme Selector -->
+          <div class="arena-row" role="group" aria-label="Select Arena">
+            <button
+              class="arena-chip active"
+              type="button"
+              data-arena="cyber-deck"
+              style="--chip-accent: #00f5ff"
+            >
+              AURA Deck
             </button>
-            <button id="mode-arcade-btn" class="seg-btn" type="button" data-mode="arcade">
-              Arcade Ladder
+            <button
+              class="arena-chip"
+              type="button"
+              data-arena="storm-deck"
+              style="--chip-accent: #48b8ff"
+            >
+              Storm Deck
             </button>
-            <button id="mode-training-btn" class="seg-btn" type="button" data-mode="training">
-              Practice Mode
+            <button
+              class="arena-chip"
+              type="button"
+              data-arena="magma-caldera"
+              style="--chip-accent: #ff8c2e"
+            >
+              Magma Caldera
+            </button>
+            <button
+              class="arena-chip"
+              type="button"
+              data-arena="prism-nexus"
+              style="--chip-accent: #28ff9c"
+            >
+              Prism Nexus
             </button>
           </div>
 
-          <!-- 4-Fighter Roster Selector -->
+          <!-- Row 2: 4-Fighter Roster Selector (+ P2 Chip in 2P VS / AI vs AI) -->
           <div class="fighter-row" role="group" aria-label="Select Fighter">
             <button
               id="fighter-volt-lynx"
@@ -204,9 +249,20 @@
               <span class="chip-swatch" aria-hidden="true"></span>
               <span>Zephyr-Mantis</span>
             </button>
+            <button
+              id="p2-fighter-btn"
+              class="fighter-chip p2-chip"
+              type="button"
+              style="--chip-accent: #ff455c"
+              hidden
+            >
+              <span class="chip-swatch" aria-hidden="true"></span>
+              <span id="p2-fighter-label">P2: Magma-Rex</span>
+            </button>
           </div>
 
           <p id="xr-status-text" class="xr-status-text">Checking WebXR AR support…</p>
+          <!-- Row 3: Primary CTAs -->
           <div class="cta-row">
             <button id="enter-ar-btn" class="hud-btn hud-btn-primary hud-btn-lg" type="button">
               Enter AR
@@ -241,12 +297,28 @@
         </div>
       </aside>
 
+      <!-- Desktop Pause Menu Mirror Dock (mirrors 3D Holographic Pause Menu) -->
+      <aside id="pause-dock" class="dock-strip" hidden aria-label="Pause Menu Actions"></aside>
+
+      <!-- Desktop Survival Perk Draft Mirror Dock (mirrors 3D Perk Draft Cards) -->
+      <aside id="perk-draft-dock" class="perk-draft-dock" hidden aria-label="Survival Perk Draft"></aside>
+
       <!-- Interactive Controller Tester Overlay -->
       <div id="controller-tester-modal" class="controller-modal" hidden></div>
 
-      <!-- Match-end floating action prompt -->
+      <!-- Match-end Scorecard & Action Prompt -->
       <div id="match-end-actions" class="match-end-actions" hidden>
-        <p id="match-end-label" class="match-end-label">MATCH COMPLETE</p>
+        <div class="scorecard-head">
+          <span id="scorecard-grade" class="grade-badge grade-b">B</span>
+          <p id="match-end-label" class="match-end-label">MATCH COMPLETE</p>
+        </div>
+        <div id="scorecard-stats" class="scorecard-stats">
+          <div class="stat-box"><span class="stat-k">Damage</span><b id="stat-dmg">0</b></div>
+          <div class="stat-box"><span class="stat-k">Max Combo</span><b id="stat-combo">0</b></div>
+          <div class="stat-box"><span class="stat-k">Parries</span><b id="stat-parry">0</b></div>
+          <div class="stat-box"><span class="stat-k">Counters/Clashes</span><b id="stat-tech">0/0</b></div>
+        </div>
+        <div id="scorecard-records" class="scorecard-records" hidden></div>
         <div class="cta-row">
           <button id="rematch-btn" class="hud-btn hud-btn-primary hud-btn-lg" type="button">
             Rematch <kbd>Enter</kbd>

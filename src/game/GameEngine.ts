@@ -7,7 +7,29 @@ import { MonsterRig } from '../entities/MonsterMesh';
 import { SpatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { AdaptiveMusicEngine } from '../audio/AdaptiveMusicEngine';
 import { InputManager } from '../input/InputManager';
+import type { InputPollResult } from '../input/InputManager';
 import { FloatingHud } from '../ui/FloatingHud';
+import { HolographicMenu3D } from '../ui/HolographicMenu3D';
+import type { PauseMenu3DItem } from '../ui/HolographicMenu3D';
+import { ARENA_THEMES, ARENA_THEME_LIST } from './arenas';
+import type { ArenaThemeKey } from './arenas';
+import {
+  applyMatchToRecords,
+  buildModifiersFromPerks,
+  computeMatchGrade,
+  createDefaultModifiers,
+  createEmptyMatchStats,
+  loadPlayerRecords,
+  pickRandomPerks,
+  savePlayerRecords,
+} from './progression';
+import type {
+  MatchGrade,
+  MatchStats,
+  PlayerRecords,
+  SurvivalPerkDef,
+  SurvivalPerkKey,
+} from './progression';
 import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from './roster';
 import type { MonsterKey } from './roster';
 import { Fighter } from './Fighter';
@@ -16,20 +38,25 @@ import { AIOpponent } from './AIOpponent';
 import {
   ARENA_DEFAULT_DISTANCE,
   ARENA_DEFAULT_HEIGHT,
+  ARENA_RADIUS,
   ROUNDS_TO_WIN,
   ROUND_DURATION,
   createEmptyInput,
   createEmptyPracticeChecklist,
 } from './types';
 import type {
+  ArenaOrb,
+  ClashState,
   CombatEvent,
   DojoStats,
   GameMode,
+  GamepadBindings,
   GamepadDiagnosticsSnapshot,
   MatchPhase,
   ParryTimingKind,
   PracticeChecklist,
   PracticeInputLogEntry,
+  RemappableAction,
   RoundBannerState,
   SpecialHazard,
   TrainingDummyBehavior,
@@ -38,8 +65,10 @@ import type {
 export interface HudSnapshot {
   phase: MatchPhase;
   mode: GameMode;
+  arenaTheme: ArenaThemeKey;
   playerMonsterKey: MonsterKey;
   aiMonsterKey: MonsterKey;
+  p2MonsterKey: MonsterKey;
   arcadeStage: number;
   roundNumber: number;
   playerRounds: number;
@@ -57,9 +86,25 @@ export interface HudSnapshot {
   musicMuted: boolean;
   gamepadConnected: boolean;
   gamepadLabel: string;
+  p2GamepadConnected: boolean;
+  p2GamepadLabel: string;
   controllerTesterOpen: boolean;
   hudInputTelemetryEnabled: boolean;
   deadzone: number;
+  bindings: GamepadBindings;
+  pauseMenuOpen: boolean;
+  pauseMenuIndex: number;
+  perkDraftActive: boolean;
+  perkDraftChoices: SurvivalPerkDef[];
+  perkDraftIndex: number;
+  survivalWave: number;
+  ownedPerks: SurvivalPerkKey[];
+  bossPhase: 1 | 2;
+  bossArmor: number;
+  lastMatchGrade: MatchGrade | null;
+  matchStats: MatchStats;
+  newRecordBadges: string[];
+  records: PlayerRecords;
   dojoDummyBehavior: TrainingDummyBehavior;
   practiceAutoMeter: boolean;
   practiceChecklist: PracticeChecklist;
@@ -74,6 +119,7 @@ export interface GameEngineCallbacks {
   onXRSessionChange?: (active: boolean, hasDomOverlay: boolean) => void;
   onNotice?: (message: string) => void;
   onDiagnostics?: (diag: GamepadDiagnosticsSnapshot) => void;
+  onMenuNav?: (nav: Pick<InputPollResult, 'navUp' | 'navDown' | 'navLeft' | 'navRight' | 'navConfirm' | 'navBack'>) => void;
 }
 
 const DUMMY_ORDER: TrainingDummyBehavior[] = [
@@ -97,6 +143,7 @@ export class GameEngine {
   private readonly placement: PlacementController;
   private readonly vfx: VfxSystem;
   private readonly floatingHud: FloatingHud;
+  private readonly holoMenu = new HolographicMenu3D();
   private playerRig: MonsterRig;
   private aiRig: MonsterRig;
   private readonly audio: SpatialAudioEngine;
@@ -105,9 +152,12 @@ export class GameEngine {
 
   private playerMonsterKey: MonsterKey = 'volt-lynx';
   private aiMonsterKey: MonsterKey = 'magma-rex';
+  private p2MonsterKey: MonsterKey = 'magma-rex';
+  private arenaTheme: ArenaThemeKey = 'cyber-deck';
   private readonly player: Fighter;
   private readonly ai: Fighter;
   private readonly aiBrain = new AIOpponent();
+  private readonly aiBrainP1 = new AIOpponent();
 
   private mode: GameMode = 'duel';
   private arcadeStage = 1;
@@ -125,7 +175,40 @@ export class GameEngine {
   private controllerTesterOpen = false;
   private hudInputTelemetryEnabled = false;
 
+  // Survival, Boss, Pause & Perk Draft state
+  private pauseMenuOpen = false;
+  private pauseMenuIndex = 0;
+  private survivalWave = 1;
+  private ownedPerks: SurvivalPerkKey[] = [];
+  private perkDraftActive = false;
+  private perkDraftChoices: SurvivalPerkDef[] = [];
+  private perkDraftIndex = 0;
+
+  // Stage hazards, orbs, shrinking ring & clash state
   private readonly hazards: SpecialHazard[] = [];
+  private arenaOrbs: ArenaOrb[] = [];
+  private nextArenaHazardId = 10000;
+  private nextOrbId = 1;
+  private arenaHazardTimer = 4.5;
+  private chargedPylons: number[] = [];
+  private effectiveArenaRadius = ARENA_RADIUS;
+  private clashState: ClashState = {
+    active: false,
+    timer: 0,
+    duration: 1.15,
+    balance: 0,
+    x: 0,
+    z: 0,
+  };
+
+  // Match stats, grade & persistent records
+  private matchStats: MatchStats = createEmptyMatchStats('duel');
+  private lastMatchGrade: MatchGrade | null = null;
+  private newRecordBadges: string[] = [];
+  private records: PlayerRecords = loadPlayerRecords();
+
+  private p2GamepadConnected = false;
+  private p2GamepadLabel = 'No P2 Pad';
 
   private phase: MatchPhase = 'title';
   private roundNumber = 1;
@@ -210,6 +293,7 @@ export class GameEngine {
 
     this.floatingHud = new FloatingHud();
     this.arena.group.add(this.floatingHud.mesh);
+    this.arena.group.add(this.holoMenu.mesh);
 
     this.player = new Fighter('player', this.playerMonsterKey);
     this.ai = new Fighter('ai', this.aiMonsterKey);
@@ -254,6 +338,7 @@ export class GameEngine {
     window.removeEventListener('resize', this.onResizeBound);
     this.inputManager.dispose();
     this.music.dispose();
+    this.holoMenu.dispose();
     this.playerRig.dispose();
     this.aiRig.dispose();
     this.controls.dispose();
@@ -283,6 +368,13 @@ export class GameEngine {
       placementScale: status.scale,
       placementHitLocked: status.hasValidHit,
       hudInputTelemetry: this.inputManager.getHudInputTelemetry(this.hudInputTelemetryEnabled),
+      arenaThemeName: ARENA_THEMES[this.arenaTheme].name,
+      survivalWave: this.survivalWave,
+      activePerkCount: this.ownedPerks.length,
+      clash: this.clashState,
+      effectiveRadius: this.effectiveArenaRadius,
+      isVersus: this.mode === 'versus',
+      isExhibition: this.mode === 'exhibition',
     };
   }
 
@@ -308,6 +400,158 @@ export class GameEngine {
     this.aiRig.syncFromFighter(this.ai, 0, this.elapsedTime);
   }
 
+  public setArenaTheme(key: ArenaThemeKey): void {
+    this.ensureAudioUnlocked();
+    this.arenaTheme = key;
+    this.arena.setTheme(key);
+    this.arena.triggerCalibrationPulse();
+    this.audio.play('uiMove', 'arena', 0.55);
+    this.emitSnapshot();
+  }
+
+  public cycleArenaTheme(): void {
+    const idx = ARENA_THEME_LIST.findIndex((t) => t.key === this.arenaTheme);
+    const next = ARENA_THEME_LIST[(idx + 1) % ARENA_THEME_LIST.length].key;
+    this.setArenaTheme(next);
+  }
+
+  public setPlayer2Monster(key: MonsterKey): void {
+    this.ensureAudioUnlocked();
+    this.p2MonsterKey = key;
+    if (this.mode === 'versus' || this.mode === 'exhibition') {
+      this.aiMonsterKey = key;
+      this.ai.setMonster(key);
+      this.swapMonsterRigs();
+      this.aiRig.triggerTaunt(0.65);
+      this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+      this.updateTitleBanner();
+      this.audio.play(MONSTER_ROSTER[key].heavyFootstep ? 'roarAI' : 'roarPlayer', 'ai', 0.55);
+    }
+    this.emitSnapshot();
+  }
+
+  public previewMonsterTaunt(): void {
+    this.playerRig.triggerTaunt(0.65);
+    this.audio.play(MONSTER_ROSTER[this.playerMonsterKey].heavyFootstep ? 'roarAI' : 'roarPlayer', 'player', 0.52);
+  }
+
+  public getPauseMenuItems(): PauseMenu3DItem[] {
+    const items: PauseMenu3DItem[] = [
+      { id: 'resume', label: 'RESUME' },
+      { id: 'rematch', label: 'RESTART MATCH' },
+      { id: 'arena', label: 'ARENA', value: ARENA_THEMES[this.arenaTheme].shortName.toUpperCase() },
+      { id: 'place', label: 'PLACE & SCALE' },
+      { id: 'tester', label: 'CONTROLLER TEST' },
+      { id: 'menu', label: 'MAIN MENU' },
+    ];
+    return items;
+  }
+
+  public setPauseMenuOpen(open: boolean): void {
+    if (open && (this.phase === 'title' || this.perkDraftActive)) return;
+    this.pauseMenuOpen = open;
+    this.pauseMenuIndex = 0;
+    if (open) {
+      this.ensureAudioUnlocked();
+      this.audio.play('uiConfirm', 'arena', 0.45);
+      this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
+    } else {
+      this.holoMenu.hide();
+    }
+    this.emitSnapshot();
+  }
+
+  public togglePauseMenu(): void {
+    this.setPauseMenuOpen(!this.pauseMenuOpen);
+  }
+
+  public executePauseMenuAction(id: string): void {
+    this.ensureAudioUnlocked();
+    this.audio.play('uiConfirm', 'arena', 0.52);
+    switch (id) {
+      case 'resume':
+        this.setPauseMenuOpen(false);
+        break;
+      case 'rematch':
+        this.setPauseMenuOpen(false);
+        this.restartMatch();
+        break;
+      case 'arena':
+        this.cycleArenaTheme();
+        this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
+        break;
+      case 'place':
+        this.setPauseMenuOpen(false);
+        this.togglePlacementMode();
+        break;
+      case 'tester':
+        this.setPauseMenuOpen(false);
+        this.setControllerTesterOpen(true);
+        break;
+      case 'menu':
+        this.setPauseMenuOpen(false);
+        this.returnToMenu();
+        break;
+    }
+  }
+
+  public selectSurvivalPerk(index: number): void {
+    if (!this.perkDraftActive) return;
+    const perk = this.perkDraftChoices[index];
+    if (!perk) return;
+    this.ensureAudioUnlocked();
+    this.audio.play('uiConfirm', 'arena', 0.72);
+    this.ownedPerks.push(perk.key);
+    this.player.setModifiers(buildModifiersFromPerks(this.ownedPerks));
+    this.perkDraftActive = false;
+    this.perkDraftChoices = [];
+    this.holoMenu.hide();
+
+    // Advance to next Survival wave! (Every 3rd wave spawns Chrono-Titan boss!)
+    const prevHp = this.player.hp;
+    this.survivalWave += 1;
+    if (this.survivalWave % 3 === 0) {
+      this.aiMonsterKey = 'chrono-titan';
+    } else {
+      const pool = MONSTER_LIST.map((m) => m.key).filter((k) => k !== this.playerMonsterKey);
+      this.aiMonsterKey = pool[(this.survivalWave - 1) % pool.length];
+    }
+    this.ai.setMonster(this.aiMonsterKey);
+    this.swapMonsterRigs();
+    this.player.roundsWon = 0;
+    this.ai.roundsWon = 0;
+    this.roundNumber = 1;
+    this.beginRoundIntro();
+    // Preserve partial carry-over health + 25% heal between Survival waves
+    this.player.hp = Math.min(
+      this.player.maxHp,
+      Math.max(Math.round(this.player.maxHp * 0.45), Math.round(prevHp + this.player.maxHp * 0.25)),
+    );
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+    this.setBanner(`WAVE ${this.survivalWave} · +${perk.name}`, perk.accentCss, 1.45);
+    this.emitSnapshot();
+  }
+
+  public getGamepadBindings(): GamepadBindings {
+    return this.inputManager.getBindings();
+  }
+
+  public setGamepadBinding(action: RemappableAction, buttonIndex: number): GamepadBindings {
+    const next = this.inputManager.setBinding(action, buttonIndex);
+    this.emitSnapshot();
+    return next;
+  }
+
+  public resetGamepadBindings(): GamepadBindings {
+    const next = this.inputManager.resetBindings();
+    this.emitSnapshot();
+    return next;
+  }
+
+  public getRecords(): PlayerRecords {
+    return { ...this.records };
+  }
+
   public setPlayerMonster(key: MonsterKey): void {
     this.ensureAudioUnlocked();
     if (this.playerMonsterKey === key) return;
@@ -315,12 +559,16 @@ export class GameEngine {
     this.player.setMonster(key);
 
     this.arcadeOpponents = getArcadeOpponents(key);
-    if (this.aiMonsterKey === key) {
+    if (this.mode === 'boss') {
+      this.aiMonsterKey = 'chrono-titan';
+      this.ai.setMonster('chrono-titan');
+    } else if (this.aiMonsterKey === key) {
       this.aiMonsterKey = this.arcadeOpponents[0];
       this.ai.setMonster(this.aiMonsterKey);
     }
 
     this.swapMonsterRigs();
+    this.playerRig.triggerTaunt(0.65);
     this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.updateTitleBanner();
 
@@ -332,13 +580,23 @@ export class GameEngine {
 
   public setGameMode(mode: GameMode): void {
     this.mode = mode;
-    if (mode === 'arcade') {
+    if (mode === 'boss') {
+      this.aiMonsterKey = 'chrono-titan';
+      this.ai.setMonster('chrono-titan');
+      this.swapMonsterRigs();
+    } else if (mode === 'arcade') {
       this.arcadeStage = 1;
       this.arcadeOpponents = getArcadeOpponents(this.playerMonsterKey);
       this.aiMonsterKey = this.arcadeOpponents[0];
       this.ai.setMonster(this.aiMonsterKey);
       this.swapMonsterRigs();
-    } else if (this.aiMonsterKey === this.playerMonsterKey) {
+    } else if (mode === 'versus' || mode === 'exhibition') {
+      this.aiMonsterKey = this.p2MonsterKey === this.playerMonsterKey
+        ? getArcadeOpponents(this.playerMonsterKey)[0]
+        : this.p2MonsterKey;
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    } else if (this.aiMonsterKey === this.playerMonsterKey || this.aiMonsterKey === 'chrono-titan') {
       this.aiMonsterKey = getArcadeOpponents(this.playerMonsterKey)[2];
       this.ai.setMonster(this.aiMonsterKey);
       this.swapMonsterRigs();
@@ -576,16 +834,63 @@ export class GameEngine {
   public startMatch(): void {
     this.ensureAudioUnlocked();
     this.hazards.length = 0;
+    this.arenaOrbs = [];
+    this.chargedPylons = [];
+    this.effectiveArenaRadius = ARENA_RADIUS;
+    this.arenaHazardTimer = 4.2;
+    this.clashState.active = false;
+    this.pauseMenuOpen = false;
+    this.pauseMenuIndex = 0;
+    this.perkDraftActive = false;
+    this.perkDraftChoices = [];
+    this.perkDraftIndex = 0;
+    this.holoMenu.hide();
+    this.arena.setEffectiveRadius(ARENA_RADIUS);
+    this.arena.setChargedPylons([]);
+    this.arena.setArenaOrbs([]);
+    this.arena.setDangerZones([]);
+    this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
+    this.vfx.setVictorySpotlight(false, 0, 0, 0);
+    this.playerRig.setShattered(false);
+    this.aiRig.setShattered(false);
+
     this.dojoStats.parryStreak = 0;
     this.dojoStats.maxCombo = 0;
     this.dojoStats.lastTiming = null;
     this.dojoStats.checklist = createEmptyPracticeChecklist();
     this.dojoStats.recentInputs = [];
 
-    if (this.mode === 'arcade') {
+    this.matchStats = createEmptyMatchStats(this.mode);
+    this.lastMatchGrade = null;
+    this.newRecordBadges = [];
+    this.player.setModifiers(createDefaultModifiers());
+
+    if (this.mode === 'survival') {
+      this.survivalWave = 1;
+      this.ownedPerks = [];
+      const candidates = MONSTER_LIST.map((m) => m.key).filter((k) => k !== this.playerMonsterKey);
+      this.aiMonsterKey = candidates[0] ?? 'magma-rex';
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    } else if (this.mode === 'boss') {
+      this.aiMonsterKey = 'chrono-titan';
+      this.ai.setMonster('chrono-titan');
+      this.swapMonsterRigs();
+    } else if (this.mode === 'arcade') {
       this.arcadeStage = 1;
       this.arcadeOpponents = getArcadeOpponents(this.playerMonsterKey);
       this.aiMonsterKey = this.arcadeOpponents[0];
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    } else if (this.mode === 'versus' || this.mode === 'exhibition') {
+      this.aiMonsterKey =
+        this.p2MonsterKey !== this.playerMonsterKey
+          ? this.p2MonsterKey
+          : getArcadeOpponents(this.playerMonsterKey)[0];
+      this.ai.setMonster(this.aiMonsterKey);
+      this.swapMonsterRigs();
+    } else if (this.aiMonsterKey === 'chrono-titan' || this.aiMonsterKey === this.playerMonsterKey) {
+      this.aiMonsterKey = getArcadeOpponents(this.playerMonsterKey)[0];
       this.ai.setMonster(this.aiMonsterKey);
       this.swapMonsterRigs();
     }
@@ -593,6 +898,7 @@ export class GameEngine {
     this.player.resetForMatch();
     this.ai.resetForMatch();
     this.aiBrain.reset();
+    this.aiBrainP1.reset();
     this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.roundNumber = 1;
 
@@ -614,11 +920,32 @@ export class GameEngine {
 
   public returnToMenu(): void {
     this.placement.cancelPlacement();
+    this.pauseMenuOpen = false;
+    this.pauseMenuIndex = 0;
+    this.perkDraftActive = false;
+    this.perkDraftChoices = [];
+    this.perkDraftIndex = 0;
+    this.holoMenu.hide();
     this.hazards.length = 0;
+    this.arenaOrbs = [];
+    this.chargedPylons = [];
+    this.effectiveArenaRadius = ARENA_RADIUS;
+    this.clashState.active = false;
+    this.arena.setEffectiveRadius(ARENA_RADIUS);
+    this.arena.setChargedPylons([]);
+    this.arena.setArenaOrbs([]);
     this.arena.setDangerZones([]);
+    this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
+    this.vfx.setVictorySpotlight(false, 0, 0, 0);
+    this.playerRig.setShattered(false);
+    this.aiRig.setShattered(false);
+    this.player.setModifiers(createDefaultModifiers());
+    this.ownedPerks = [];
     this.phase = 'title';
     this.player.resetForMatch();
     this.ai.resetForMatch();
+    this.aiBrain.reset();
+    this.aiBrainP1.reset();
     this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.updateTitleBanner();
     this.music.setIntensity(0);
@@ -728,8 +1055,10 @@ export class GameEngine {
     return {
       phase: this.phase,
       mode: this.mode,
+      arenaTheme: this.arenaTheme,
       playerMonsterKey: this.playerMonsterKey,
       aiMonsterKey: this.aiMonsterKey,
+      p2MonsterKey: this.p2MonsterKey,
       arcadeStage: this.arcadeStage,
       roundNumber: this.roundNumber,
       playerRounds: this.player.roundsWon,
@@ -747,9 +1076,25 @@ export class GameEngine {
       musicMuted: this.music.isMuted(),
       gamepadConnected: gp.connected,
       gamepadLabel: gp.label,
+      p2GamepadConnected: this.p2GamepadConnected,
+      p2GamepadLabel: this.p2GamepadLabel,
       controllerTesterOpen: this.controllerTesterOpen,
       hudInputTelemetryEnabled: this.hudInputTelemetryEnabled,
       deadzone: this.inputManager.getDeadzone(),
+      bindings: this.inputManager.getBindings(),
+      pauseMenuOpen: this.pauseMenuOpen,
+      pauseMenuIndex: this.pauseMenuIndex,
+      perkDraftActive: this.perkDraftActive,
+      perkDraftChoices: this.perkDraftChoices.slice(),
+      perkDraftIndex: this.perkDraftIndex,
+      survivalWave: this.survivalWave,
+      ownedPerks: this.ownedPerks.slice(),
+      bossPhase: this.ai.bossPhase,
+      bossArmor: Math.ceil(this.ai.bossArmor),
+      lastMatchGrade: this.lastMatchGrade,
+      matchStats: { ...this.matchStats },
+      newRecordBadges: this.newRecordBadges.slice(),
+      records: { ...this.records },
       dojoDummyBehavior: this.dojoStats.dummyBehavior,
       practiceAutoMeter: this.dojoStats.autoMeter,
       practiceChecklist: { ...this.dojoStats.checklist },
@@ -762,7 +1107,20 @@ export class GameEngine {
 
   private beginRoundIntro(): void {
     this.hazards.length = 0;
+    this.arenaOrbs = [];
+    this.chargedPylons = [];
+    this.effectiveArenaRadius = ARENA_RADIUS;
+    this.arenaHazardTimer = 4.2;
+    this.clashState.active = false;
+    this.arena.setEffectiveRadius(ARENA_RADIUS);
+    this.arena.setChargedPylons([]);
+    this.arena.setArenaOrbs([]);
     this.arena.setDangerZones([]);
+    this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
+    this.vfx.setVictorySpotlight(false, 0, 0, 0);
+    this.playerRig.setShattered(false);
+    this.aiRig.setShattered(false);
+
     this.phase = 'round_intro';
     this.phaseTimer = 1.7;
     this.roundTimeLeft = ROUND_DURATION;
@@ -773,16 +1131,41 @@ export class GameEngine {
     this.player.resetForRound();
     this.ai.resetForRound();
     this.aiBrain.reset();
+    this.aiBrainP1.reset();
     this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
     this.inputManager.consumeBuffers();
 
-    const label =
-      this.mode === 'arcade' && this.roundNumber === 1
-        ? `STAGE ${this.arcadeStage} · ROUND 1`
-        : `ROUND ${this.roundNumber}`;
-    this.setBanner(label, this.roundNumber === 3 || this.arcadeStage === 3 ? '#ffd147' : '#00f5ff', 1.2);
+    let label: string;
+    if (this.mode === 'survival') {
+      label = `WAVE ${this.survivalWave}${this.ai.isBoss ? ' · TITAN BOSS' : ''}`;
+    } else if (this.mode === 'boss') {
+      label = 'APEX BOSS · CHRONO-TITAN';
+    } else if (this.mode === 'arcade') {
+      label =
+        this.arcadeStage === 4
+          ? 'FINAL BOSS · CHRONO-TITAN'
+          : this.roundNumber === 1
+            ? `STAGE ${this.arcadeStage} · ROUND 1`
+            : `ROUND ${this.roundNumber}`;
+    } else if (this.mode === 'versus') {
+      label = `2P VERSUS · ROUND ${this.roundNumber}`;
+    } else if (this.mode === 'exhibition') {
+      label = `AI EXHIBITION · ROUND ${this.roundNumber}`;
+    } else {
+      label = `ROUND ${this.roundNumber}`;
+    }
+
+    const accent =
+      this.ai.isBoss
+        ? '#e458ff'
+        : this.roundNumber === 3 || this.arcadeStage >= 3
+          ? '#ffd147'
+          : '#00f5ff';
+    this.setBanner(label, accent, 1.2);
     this.audio.play('roundBell', 'arena', 0.78);
-    if (this.roundNumber === 1) {
+    if (this.ai.isBoss) {
+      this.audio.play('bossPhase', 'ai', 0.72);
+    } else if (this.roundNumber === 1) {
       this.audio.play('roarPlayer', 'player', 0.55);
     } else {
       this.audio.play('roarAI', 'ai', 0.65);
@@ -804,6 +1187,72 @@ export class GameEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+  }
+
+  private stepStageMechanics(dt: number): void {
+    if (this.mode !== 'training') {
+      if (this.arenaTheme === 'storm-deck') {
+        this.arenaHazardTimer -= dt;
+        if (this.arenaHazardTimer <= 0) {
+          this.arenaHazardTimer = 5.5;
+          const pylonCount = Math.max(1, this.arena.getPylonCount());
+          const idx = Math.floor(Math.random() * pylonCount);
+          this.chargedPylons = [idx, (idx + Math.floor(pylonCount / 2)) % pylonCount];
+          this.arena.setChargedPylons(this.chargedPylons);
+          this.vfx.spawnCallout('PYLONS CHARGED', 0, 0.36, 0, '#48b8ff', 0.75);
+          this.audio.play('shockStun', 'arena', 0.4);
+        }
+      } else if (this.arenaTheme === 'magma-caldera') {
+        this.arenaHazardTimer -= dt;
+        if (this.arenaHazardTimer <= 0) {
+          this.arenaHazardTimer = 5.0;
+          const maxR = Math.max(0.12, this.effectiveArenaRadius - 0.14);
+          const ang = Math.random() * Math.PI * 2;
+          const rad = Math.sqrt(Math.random()) * maxR;
+          this.hazards.push({
+            id: this.nextArenaHazardId++,
+            owner: 'arena',
+            x: Math.cos(ang) * rad,
+            z: Math.sin(ang) * rad,
+            radius: 0.20,
+            timer: 0,
+            windup: 0.85,
+            erupted: false,
+            damage: 14,
+            knockback: 1.5,
+          });
+        }
+      } else if (this.arenaTheme === 'prism-nexus') {
+        this.arenaHazardTimer -= dt;
+        if (this.arenaHazardTimer <= 0) {
+          this.arenaHazardTimer = 5.5;
+          if (this.arenaOrbs.length < 2) {
+            const maxR = Math.max(0.14, this.effectiveArenaRadius - 0.15);
+            const ang = Math.random() * Math.PI * 2;
+            const rad = 0.14 + Math.random() * Math.max(0.05, maxR - 0.14);
+            const id = this.nextOrbId++;
+            this.arenaOrbs.push({
+              id,
+              x: Math.cos(ang) * rad,
+              z: Math.sin(ang) * rad,
+              kind: id % 2 === 0 ? 'shield' : 'special',
+              age: 0,
+              ttl: 10,
+            });
+          }
+        }
+      }
+
+      // Sudden Death shrinking laser ring
+      const suddenDeath =
+        this.roundNumber >= 3 ||
+        this.roundTimeLeft <= 15 ||
+        (this.ai.isBoss && this.ai.bossPhase === 2);
+      if (suddenDeath) {
+        this.effectiveArenaRadius = Math.max(0.38, this.effectiveArenaRadius - dt * 0.032);
+        this.arena.setEffectiveRadius(this.effectiveArenaRadius);
+      }
+    }
   }
 
   private tick(timestamp: number, xrFrame?: XRFrame): void {
@@ -835,7 +1284,10 @@ export class GameEngine {
       this.placement.isActive(),
       this.controllerTesterOpen,
       this.xrSession,
+      this.mode === 'versus',
     );
+    this.p2GamepadConnected = pollResult.player2GamepadConnected;
+    this.p2GamepadLabel = pollResult.player2GamepadLabel;
 
     if (pollResult.muteToggled) this.toggleMute();
     if (pollResult.musicMuteToggled) this.toggleMusicMute();
@@ -848,8 +1300,10 @@ export class GameEngine {
     if (this.controllerTesterOpen) {
       this.callbacks.onDiagnostics?.(this.inputManager.getDiagnostics());
     } else {
-      if (pollResult.placeModeToggled) this.togglePlacementMode();
-      if (this.mode === 'training' && this.phase === 'fighting') {
+      if (pollResult.placeModeToggled && !this.pauseMenuOpen && !this.perkDraftActive) {
+        this.togglePlacementMode();
+      }
+      if (this.mode === 'training' && this.phase === 'fighting' && !this.pauseMenuOpen) {
         if (pollResult.dummyCyclePressed) this.cycleDojoDummy();
         if (pollResult.opponentCyclePressed) this.cyclePracticeOpponent();
         if (pollResult.autoMeterTogglePressed) this.togglePracticeAutoMeter();
@@ -869,17 +1323,58 @@ export class GameEngine {
         } else if (pollResult.cancelPressed) {
           this.cancelPlacement();
         }
-      } else {
-        if (pollResult.recenterRequested) {
-          this.recenterArena();
+      } else if (this.phase === 'title') {
+        this.callbacks.onMenuNav?.(pollResult);
+        if (pollResult.startTapped) {
+          this.startMatch();
         }
-        if (pollResult.restartRequested) {
+      } else if (this.perkDraftActive) {
+        const count = Math.max(1, this.perkDraftChoices.length);
+        if (pollResult.navLeft) {
+          this.perkDraftIndex = (this.perkDraftIndex - 1 + count) % count;
+          this.audio.play('uiMove', 'arena', 0.45);
+          this.holoMenu.showPerkDraft(this.perkDraftChoices, this.perkDraftIndex, this.survivalWave);
+          this.emitSnapshot();
+        } else if (pollResult.navRight) {
+          this.perkDraftIndex = (this.perkDraftIndex + 1) % count;
+          this.audio.play('uiMove', 'arena', 0.45);
+          this.holoMenu.showPerkDraft(this.perkDraftChoices, this.perkDraftIndex, this.survivalWave);
+          this.emitSnapshot();
+        } else if (pollResult.navConfirm) {
+          this.selectSurvivalPerk(this.perkDraftIndex);
+        }
+      } else if (this.pauseMenuOpen) {
+        const items = this.getPauseMenuItems();
+        if (pollResult.navUp) {
+          this.pauseMenuIndex = (this.pauseMenuIndex - 1 + items.length) % items.length;
+          this.audio.play('uiMove', 'arena', 0.45);
+          this.holoMenu.showPause(items, this.pauseMenuIndex);
+          this.emitSnapshot();
+        } else if (pollResult.navDown) {
+          this.pauseMenuIndex = (this.pauseMenuIndex + 1) % items.length;
+          this.audio.play('uiMove', 'arena', 0.45);
+          this.holoMenu.showPause(items, this.pauseMenuIndex);
+          this.emitSnapshot();
+        } else if (pollResult.navConfirm) {
+          const item = items[this.pauseMenuIndex];
+          if (item) this.executePauseMenuAction(item.id);
+        } else if (pollResult.navBack || pollResult.pausePressed) {
+          this.setPauseMenuOpen(false);
+        }
+      } else if (this.phase === 'match_end') {
+        this.callbacks.onMenuNav?.(pollResult);
+        if (pollResult.startTapped) {
           this.restartMatch();
-        } else if (pollResult.startTapped) {
-          if (this.phase === 'title' || this.phase === 'match_end') {
-            this.restartMatch();
-          } else {
+        }
+      } else {
+        if (pollResult.pausePressed) {
+          this.setPauseMenuOpen(true);
+        } else {
+          if (pollResult.recenterRequested) {
             this.recenterArena();
+          }
+          if (pollResult.restartRequested) {
+            this.restartMatch();
           }
         }
       }
@@ -902,7 +1397,10 @@ export class GameEngine {
       this.roundNumber >= 3 ||
       this.player.overdriveActive ||
       this.ai.overdriveActive ||
-      (this.mode === 'arcade' && this.arcadeStage === 3)
+      (this.mode === 'arcade' && this.arcadeStage >= 3) ||
+      (this.ai.isBoss && this.ai.bossPhase === 2) ||
+      this.effectiveArenaRadius < ARENA_RADIUS - 0.03 ||
+      this.clashState.active
     ) {
       this.music.setIntensity(2);
     } else {
@@ -914,6 +1412,7 @@ export class GameEngine {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - rawDt);
       this.arena.update(rawDt);
       this.vfx.update(rawDt * 0.35);
+      this.holoMenu.update(rawDt);
       this.floatingHud.update(
         rawDt,
         this.player,
@@ -934,8 +1433,12 @@ export class GameEngine {
       simDt *= 0.35;
     }
 
-    // Freeze fighter actions while placing arena or inspecting controller diagnostics
-    const pauseFight = this.placement.isActive() || this.controllerTesterOpen;
+    // Freeze fighter actions while placing arena, testing inputs, paused, or drafting perks
+    const pauseFight =
+      this.placement.isActive() ||
+      this.controllerTesterOpen ||
+      this.pauseMenuOpen ||
+      this.perkDraftActive;
 
     if (this.phase === 'title') {
       const idleInput = createEmptyInput();
@@ -960,6 +1463,7 @@ export class GameEngine {
       if (!pauseFight) {
         if (this.mode !== 'training') {
           this.roundTimeLeft = Math.max(0, this.roundTimeLeft - simDt);
+          this.matchStats.elapsedSeconds += simDt;
         } else {
           // Record Practice Mode input tape & movement checklist
           if (pollResult.triggeredInputs.length > 0) {
@@ -980,27 +1484,77 @@ export class GameEngine {
           }
         }
 
-        const stageMult = this.mode === 'arcade' ? 0.90 + (this.arcadeStage - 1) * 0.14 : 1.0;
+        this.stepStageMechanics(simDt);
+
+        const stageMult =
+          this.mode === 'arcade'
+            ? 0.90 + (this.arcadeStage - 1) * 0.14
+            : this.mode === 'survival'
+              ? 0.95 + Math.min(0.65, (this.survivalWave - 1) * 0.12)
+              : this.mode === 'boss'
+                ? 1.12
+                : 1.0;
+
+        const p1Input =
+          this.mode === 'exhibition'
+            ? this.aiBrainP1.think(this.player, this.ai, this.roundNumber, simDt, 1.0)
+            : pollResult.fighterInput;
+
         const aiInput =
-          this.mode === 'training'
-            ? this.aiBrain.thinkTraining(this.ai, this.player, this.dojoStats.dummyBehavior, simDt)
-            : this.aiBrain.think(this.ai, this.player, this.roundNumber, simDt, stageMult);
+          this.mode === 'versus'
+            ? pollResult.player2Input
+            : this.mode === 'training'
+              ? this.aiBrain.thinkTraining(this.ai, this.player, this.dojoStats.dummyBehavior, simDt)
+              : this.aiBrain.think(this.ai, this.player, this.roundNumber, simDt, stageMult);
+
+        const playerClashTap =
+          this.mode === 'exhibition'
+            ? this.aiBrainP1.thinkClashTap(simDt, this.roundNumber)
+            : pollResult.clashTapP1;
+        const aiClashTap =
+          this.mode === 'versus'
+            ? pollResult.clashTapP2
+            : this.aiBrain.thinkClashTap(simDt, this.roundNumber);
 
         const result = stepCombat(
           this.player,
           this.ai,
-          pollResult.fighterInput,
+          p1Input,
           aiInput,
           simDt,
           this.mode === 'training' ? 0.56 : this.aiBrain.getHeavyWindupForRound(this.roundNumber),
           true,
-          { mode: this.mode, hazards: this.hazards, autoMeter: this.dojoStats.autoMeter },
+          {
+            mode: this.mode,
+            hazards: this.hazards,
+            autoMeter: this.dojoStats.autoMeter,
+            effectiveRadius: this.effectiveArenaRadius,
+            chargedPylonAngles: this.chargedPylons.map((i) => this.arena.getPylonAngle(i)),
+            arenaOrbs: this.arenaOrbs,
+            clash: this.clashState,
+            playerClashTap,
+            aiClashTap,
+          },
+        );
+
+        this.arena.setArenaOrbs(this.arenaOrbs);
+        this.vfx.setClashBeam(
+          this.clashState.active,
+          this.player.x,
+          this.player.z,
+          this.ai.x,
+          this.ai.z,
+          this.clashState.balance,
         );
 
         if (result.hitStop > 0) {
           this.hitStopTimer = result.hitStop;
         }
         this.handleCombatEvents(result.events);
+
+        if (this.player.comboCount > this.matchStats.maxCombo) {
+          this.matchStats.maxCombo = this.player.comboCount;
+        }
 
         if (this.mode === 'training') {
           if (this.player.comboCount > this.dojoStats.maxCombo) {
@@ -1023,40 +1577,95 @@ export class GameEngine {
       // Projected floor danger-zone decals
       this.arena.setDangerZones(collectActiveDangerZones(this.player, this.ai, this.hazards));
     } else if (this.phase === 'round_end') {
-      this.phaseTimer -= rawDt;
+      if (!pauseFight) this.phaseTimer -= rawDt;
       const idleInput = createEmptyInput();
       const events: CombatEvent[] = [];
       this.player.update(simDt, idleInput, this.ai.x, this.ai.z, events, undefined, false);
       this.ai.update(simDt, idleInput, this.player.x, this.player.z, events, undefined, false);
       this.arena.setDangerZones([]);
+      this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
 
-      if (this.phaseTimer <= 0) {
-        if (this.player.roundsWon >= ROUNDS_TO_WIN) {
-          if (this.mode === 'arcade' && this.arcadeStage < 3) {
-            // Advance Arcade Ladder stage!
-            this.arcadeStage += 1;
-            this.aiMonsterKey = this.arcadeOpponents[this.arcadeStage - 1];
-            this.ai.setMonster(this.aiMonsterKey);
-            this.player.resetForMatch();
-            this.ai.resetForMatch();
-            this.swapMonsterRigs();
-            this.roundNumber = 1;
-            this.beginRoundIntro();
+      if (!pauseFight && this.phaseTimer <= 0) {
+        if (this.mode === 'survival') {
+          if (this.player.roundsWon >= 1) {
+            this.player.roundsWon = 0;
+            this.ai.roundsWon = 0;
+            this.perkDraftActive = true;
+            this.perkDraftChoices = pickRandomPerks(this.ownedPerks, 3);
+            this.perkDraftIndex = 0;
+            this.holoMenu.showPerkDraft(this.perkDraftChoices, 0, this.survivalWave);
+            this.audio.play('uiConfirm', 'arena', 0.65);
+            this.emitSnapshot();
           } else {
             this.phase = 'match_end';
-            this.setBanner(
-              this.mode === 'arcade' ? 'CHAMPION!' : 'VICTORY!',
-              MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss,
-              999,
-            );
-            this.audio.play('roarPlayer', 'player', 0.85);
-            this.emitSnapshot();
+            this.setBanner(`SURVIVAL OVER · WAVE ${this.survivalWave}`, '#ff5268', 999);
+            this.audio.play('roarAI', 'ai', 0.85);
+            this.finalizeMatch(false);
           }
+        } else if (this.mode === 'boss') {
+          const playerWon = this.player.roundsWon >= 1;
+          this.phase = 'match_end';
+          this.setBanner(
+            playerWon ? 'APEX TITAN SLAIN!' : 'DEFEATED BY TITAN',
+            playerWon ? MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss : '#e458ff',
+            999,
+          );
+          this.audio.play(playerWon ? 'roarPlayer' : 'roarAI', playerWon ? 'player' : 'ai', 0.88);
+          this.finalizeMatch(playerWon);
+        } else if (this.mode === 'arcade') {
+          const stageClearReq = this.arcadeStage === 4 ? 1 : ROUNDS_TO_WIN;
+          if (this.player.roundsWon >= stageClearReq) {
+            if (this.arcadeStage < 3) {
+              this.arcadeStage += 1;
+              this.aiMonsterKey = this.arcadeOpponents[this.arcadeStage - 1];
+              this.ai.setMonster(this.aiMonsterKey);
+              this.player.resetForMatch();
+              this.ai.resetForMatch();
+              this.swapMonsterRigs();
+              this.roundNumber = 1;
+              this.beginRoundIntro();
+            } else if (this.arcadeStage === 3) {
+              this.arcadeStage = 4;
+              this.aiMonsterKey = 'chrono-titan';
+              this.ai.setMonster('chrono-titan');
+              this.player.resetForMatch();
+              this.ai.resetForMatch();
+              this.swapMonsterRigs();
+              this.roundNumber = 1;
+              this.beginRoundIntro();
+            } else {
+              this.phase = 'match_end';
+              this.setBanner(
+                'ARCADE CHAMPION!',
+                MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss,
+                999,
+              );
+              this.audio.play('roarPlayer', 'player', 0.9);
+              this.finalizeMatch(true);
+            }
+          } else if (this.ai.roundsWon >= stageClearReq) {
+            this.phase = 'match_end';
+            this.setBanner('DEFEAT!', MONSTER_ROSTER[this.aiMonsterKey].palette.hudPrimaryCss, 999);
+            this.audio.play('roarAI', 'ai', 0.85);
+            this.finalizeMatch(false);
+          } else {
+            this.roundNumber += 1;
+            this.beginRoundIntro();
+          }
+        } else if (this.player.roundsWon >= ROUNDS_TO_WIN) {
+          this.phase = 'match_end';
+          this.setBanner(
+            'VICTORY!',
+            MONSTER_ROSTER[this.playerMonsterKey].palette.hudPrimaryCss,
+            999,
+          );
+          this.audio.play('roarPlayer', 'player', 0.85);
+          this.finalizeMatch(true);
         } else if (this.ai.roundsWon >= ROUNDS_TO_WIN) {
           this.phase = 'match_end';
           this.setBanner('DEFEAT!', MONSTER_ROSTER[this.aiMonsterKey].palette.hudPrimaryCss, 999);
           this.audio.play('roarAI', 'ai', 0.85);
-          this.emitSnapshot();
+          this.finalizeMatch(false);
         } else {
           this.roundNumber += 1;
           this.beginRoundIntro();
@@ -1093,6 +1702,7 @@ export class GameEngine {
     this.aiRig.syncFromFighter(this.ai, rawDt, this.elapsedTime);
     this.arena.update(rawDt);
     this.vfx.update(rawDt);
+    this.holoMenu.update(rawDt);
     this.floatingHud.update(
       rawDt,
       this.player,
@@ -1140,6 +1750,8 @@ export class GameEngine {
           const slot = ev.attacker === 'player' ? 'player' : 'ai';
           if (ev.kind === 'heavy') {
             this.audio.play('heavyWindup', slot, 0.72);
+          } else if (ev.kind === 'launcher') {
+            this.audio.play('heavyWindup', slot, 0.62);
           } else if (ev.kind === 'special') {
             this.audio.play(
               MONSTER_ROSTER[slot === 'player' ? this.playerMonsterKey : this.aiMonsterKey].heavyFootstep
@@ -1161,6 +1773,8 @@ export class GameEngine {
           this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffffff, 0.35, 3.6, 0.42, Math.PI * 0.25);
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, color, 20, 2.3);
           this.vfx.spawnCallout(config.specialName, ev.x, 0.40, ev.z, config.palette.hudPrimaryCss, 0.95);
+          this.arena.spawnGroundCrack(ev.x, ev.z, color, 1.35);
+          this.arena.triggerRecoil(ev.x, ev.z, 0.22);
 
           if (ev.monsterKey === 'aegis-golem') {
             this.vfx.spawnEnergyPillar(ev.x, ev.z, 0x28ff9c, 0.28, 0.55);
@@ -1186,6 +1800,8 @@ export class GameEngine {
           this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xff5a24, ev.radius * 0.85, 0.52);
           this.vfx.spawnShockwave(ev.x, 0.03, ev.z, 0xff9b28, 0.25, ev.radius * 8.5, 0.40);
           this.vfx.spawnSparks(ev.x, 0.18, ev.z, 0xff7b00, 16, 2.2);
+          this.arena.spawnGroundCrack(ev.x, ev.z, 0xff7b28, 0.95);
+          this.arena.triggerRecoil(ev.x, ev.z, 0.16);
           this.audio.play('magmaErupt', ev.owner, 0.88);
           this.inputManager.rumble(0.6, 0.45, 110);
           break;
@@ -1197,20 +1813,115 @@ export class GameEngine {
           this.vfx.spawnShockwave(ev.x, 0.03, ev.z, dColor, 0.3, 1.3, 0.25);
           break;
         }
-        case 'hit': {
-          if (ev.attacker === 'player' && ev.kind === 'heavy') {
-            this.dojoStats.checklist.heavyHit = true;
+        case 'dash_cancel': {
+          this.audio.play('dash', ev.fighter, 0.62);
+          this.vfx.spawnShockwave(ev.x, 0.05, ev.z, 0x56ffc0, 0.28, 1.65, 0.24);
+          this.vfx.spawnCallout('DASH CANCEL', ev.x, 0.36, ev.z, '#56ffc0', 0.55);
+          break;
+        }
+        case 'clash_start': {
+          this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0xffe44d, 26, 2.5);
+          this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffe44d, 0.3, 3.2, 0.42, Math.PI * 0.4);
+          this.vfx.spawnCallout('CLASH!', ev.x, 0.44, ev.z, '#ffe44d', 0.95);
+          this.setBanner('SPARK CLASH! MASH!', '#ffe44d', 1.15);
+          this.audio.play('clashLock', 'arena', 0.95);
+          this.arena.triggerRecoil(0, 1, 0.22);
+          this.inputManager.rumble(0.85, 0.85, 210);
+          break;
+        }
+        case 'clash_resolve': {
+          if (ev.winner === 'player') {
+            this.matchStats.clashesWon += 1;
           }
+          const wColor = (ev.winner === 'player' ? this.player : this.ai).config.palette.rimHex;
+          this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
+          this.vfx.spawnSparks(ev.x, 0.2, ev.z, wColor, 26, 2.6);
+          this.vfx.spawnShockwave(ev.x, 0.08, ev.z, wColor, 0.35, 3.8, 0.48);
+          this.vfx.spawnCallout('CLASH WIN!', ev.x, 0.44, ev.z, '#ffffff', 0.95);
+          this.arena.spawnGroundCrack(ev.x, ev.z, wColor, 1.2);
+          this.arena.triggerRecoil(ev.winner === 'player' ? 1 : -1, 0, 0.26);
+          this.audio.play('clashWin', ev.winner, 0.95);
+          this.inputManager.rumble(0.95, 0.75, 220);
+          break;
+        }
+        case 'shock_pylon': {
+          this.vfx.spawnSparks(ev.x, 0.16, ev.z, 0x48b8ff, 18, 2.2);
+          this.vfx.spawnShockwave(ev.x, 0.14, ev.z, 0xffe44d, 0.24, 1.9, 0.3, Math.PI * 0.4);
+          this.vfx.spawnCallout('SHOCKED!', ev.x, 0.40, ev.z, '#48b8ff', 0.75);
+          this.arena.triggerBoundaryFlash(ev.angle);
+          this.audio.play('shockStun', ev.fighter, 0.9);
+          this.inputManager.rumble(0.75, 0.55, 160);
+          break;
+        }
+        case 'orb_pickup': {
+          const orbColor = ev.kind === 'shield' ? 0x28ff9c : 0xe458ff;
+          this.vfx.spawnShockwave(ev.x, 0.12, ev.z, orbColor, 0.25, 1.8, 0.32);
+          this.vfx.spawnCallout(
+            ev.kind === 'shield' ? '+SHIELD HP' : '+35 SPECIAL',
+            ev.x,
+            0.38,
+            ev.z,
+            ev.kind === 'shield' ? '#28ff9c' : '#e458ff',
+            0.75,
+          );
+          this.audio.play('orbPickup', ev.fighter, 0.78);
+          break;
+        }
+        case 'chain_lightning': {
+          this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0x00f5ff, 14, 2.2);
+          this.vfx.spawnCallout('CHAIN +7', ev.x, 0.44, ev.z, '#00f5ff', 0.65);
+          this.audio.play('shockStun', ev.defender, 0.65);
+          break;
+        }
+        case 'boss_armor_break': {
+          this.vfx.spawnSparks(ev.x, 0.24, ev.z, 0xffd94a, 28, 2.6);
+          this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffd94a, 0.4, 3.6, 0.48);
+          this.vfx.spawnCallout('ARMOR BREAK!', ev.x, 0.48, ev.z, '#ffd94a', 1.15);
+          this.setBanner('CORE ARMOR SHATTERED!', '#ffd94a', 1.15);
+          this.arena.triggerRecoil(ev.x, ev.z, 0.26);
+          this.audio.play('guardBreak', ev.fighter, 0.96);
+          this.inputManager.rumble(1.0, 0.85, 250);
+          break;
+        }
+        case 'boss_phase2': {
+          this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xe458ff, 0.34, 0.68);
+          this.vfx.spawnShockwave(ev.x, 0.05, ev.z, 0xffd94a, 0.4, 4.8, 0.62);
+          this.vfx.spawnCallout('PHASE 2 ENRAGE!', ev.x, 0.50, ev.z, '#e458ff', 1.3);
+          this.setBanner('TITAN PHASE 2 · RING SHRINKING!', '#e458ff', 1.6);
+          this.audio.play('bossPhase', ev.fighter, 0.98);
+          this.inputManager.rumble(1.0, 0.9, 300);
+          break;
+        }
+        case 'hit': {
+          if (ev.attacker === 'player') {
+            this.matchStats.damageDealt += ev.damage;
+            this.matchStats.hitsLanded += 1;
+            if (ev.counter) this.matchStats.counterHits += 1;
+            if (ev.kind === 'heavy' || ev.kind === 'launcher') {
+              this.dojoStats.checklist.heavyHit = true;
+            }
+          } else {
+            this.matchStats.damageTaken += ev.damage;
+          }
+
           const attackerColor = (ev.attacker === 'player' ? this.player : this.ai).config.palette.rimHex;
-          this.vfx.spawnSparks(ev.x, ev.y, ev.z, attackerColor, ev.heavy ? 18 : 10, ev.heavy ? 2.1 : 1.45);
+          const isBig = ev.heavy || ev.kind === 'launcher' || ev.kind === 'special';
+          this.vfx.spawnSparks(
+            ev.x,
+            ev.y,
+            ev.z,
+            ev.counter ? 0xffe44d : attackerColor,
+            isBig ? 18 : 10,
+            isBig ? 2.1 : 1.45,
+          );
           this.vfx.spawnShockwave(
             ev.x,
             ev.y,
             ev.z,
-            ev.heavy ? 0xffffff : attackerColor,
+            ev.counter ? 0xffe44d : isBig ? 0xffffff : attackerColor,
             0.25,
-            ev.heavy ? 2.3 : 1.35,
-            ev.heavy ? 0.34 : 0.22,
+            isBig ? 2.3 : 1.35,
+            isBig ? 0.34 : 0.22,
             Math.PI * 0.42,
           );
           this.vfx.spawnDamageNumber(
@@ -1218,13 +1929,23 @@ export class GameEngine {
             ev.x,
             ev.y,
             ev.z,
-            ev.defender === 'player' ? 'enemy' : ev.heavy ? 'heavy' : 'normal',
+            ev.defender === 'player' ? 'enemy' : isBig || ev.counter ? 'heavy' : 'normal',
           );
-          this.audio.play(ev.heavy ? 'heavySlam' : 'lightHit', ev.defender, ev.heavy ? 0.92 : 0.78);
+          if (ev.counter) {
+            this.vfx.spawnCallout('COUNTER!', ev.x, 0.42, ev.z, '#ffe44d', 0.72);
+            this.audio.play('counterHit', ev.defender, 0.92);
+            this.arena.triggerRecoil(ev.attacker === 'player' ? 1 : -1, 0, 0.16);
+          } else {
+            this.audio.play(isBig ? 'heavySlam' : 'lightHit', ev.defender, isBig ? 0.92 : 0.78);
+          }
+          if (isBig) {
+            this.arena.spawnGroundCrack(ev.x, ev.z, attackerColor, ev.kind === 'special' ? 1.15 : 0.85);
+            this.arena.triggerRecoil(ev.attacker === 'player' ? 1 : -1, ev.z * 0.3, 0.18);
+          }
           this.inputManager.rumble(
-            ev.heavy ? 0.85 : 0.35,
-            ev.heavy ? 0.55 : 0.28,
-            ev.heavy ? 140 : 65,
+            isBig ? 0.85 : 0.35,
+            isBig ? 0.55 : 0.28,
+            isBig ? 140 : 65,
           );
           break;
         }
@@ -1237,6 +1958,7 @@ export class GameEngine {
         }
         case 'parry': {
           if (ev.defender === 'player') {
+            this.matchStats.parries += 1;
             this.dojoStats.parryStreak += 1;
             this.dojoStats.checklist.parry = true;
           }
@@ -1266,11 +1988,15 @@ export class GameEngine {
           break;
         }
         case 'guard_break': {
-          if (ev.attacker === 'player') this.dojoStats.checklist.guardBreak = true;
+          if (ev.attacker === 'player') {
+            this.matchStats.guardBreaks += 1;
+            this.dojoStats.checklist.guardBreak = true;
+          }
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xff5a36, 20, 2.2);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xff7038, 0.35, 2.9, 0.38, Math.PI * 0.3);
           this.vfx.spawnCallout('GUARD BREAK!', ev.x, 0.40, ev.z, '#ff6a38', 1.05);
           this.setBanner('GUARD BREAK!', '#ff6a38', 0.95);
+          this.arena.triggerRecoil(ev.attacker === 'player' ? 1 : -1, 0, 0.2);
           this.audio.play('guardBreak', ev.defender, 0.92);
           this.inputManager.rumble(0.95, 0.7, 190);
           break;
@@ -1282,11 +2008,15 @@ export class GameEngine {
           break;
         }
         case 'wall_splat': {
-          if (ev.attacker === 'player') this.dojoStats.checklist.wallSplat = true;
+          if (ev.attacker === 'player') {
+            this.matchStats.wallSplats += 1;
+            this.dojoStats.checklist.wallSplat = true;
+          }
           this.arena.triggerWallSplatArc(ev.angle);
           this.vfx.spawnSparks(ev.x, 0.16, ev.z, 0xffe44d, 18, 2.2);
           this.vfx.spawnShockwave(ev.x, 0.16, ev.z, 0xffe44d, 0.28, 2.2, 0.32, Math.PI * 0.5);
           this.vfx.spawnCallout('WALL SPLAT!', ev.x * 0.72, 0.42, ev.z * 0.72, '#ffe44d', 0.9);
+          this.arena.triggerRecoil(ev.x, ev.z, 0.18);
           this.audio.play('wallSplat', ev.defender, 0.90);
           this.inputManager.rumble(0.8, 0.65, 160);
           break;
@@ -1302,10 +2032,38 @@ export class GameEngine {
         }
         case 'ko': {
           this.koSlowMoTimer = 0.85;
+          const isDecisiveKO =
+            this.mode === 'boss' ||
+            this.mode === 'survival' ||
+            (this.mode === 'arcade' && this.arcadeStage === 4) ||
+            (ev.winner === 'player'
+              ? this.player.roundsWon + 1 >= ROUNDS_TO_WIN
+              : this.ai.roundsWon + 1 >= ROUNDS_TO_WIN);
+
+          const winner = ev.winner === 'player' ? this.player : this.ai;
+          const loser = ev.loser === 'player' ? this.player : this.ai;
+          const loserRig = ev.loser === 'player' ? this.playerRig : this.aiRig;
+
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0xffffff, 28, 2.6);
           this.vfx.spawnShockwave(ev.x, 0.04, ev.z, 0xffdf4d, 0.4, 4.6, 0.65);
           this.vfx.spawnCallout('K.O.!', ev.x, 0.44, ev.z, '#ffe44d', 1.4);
-          this.audio.play('ko', ev.loser, 0.98);
+          this.arena.spawnGroundCrack(ev.x, ev.z, loser.config.palette.rimHex, 1.4);
+          this.arena.triggerRecoil(ev.x, ev.z, 0.28);
+
+          if (isDecisiveKO) {
+            this.vfx.spawnHoloShatter(
+              loser.x,
+              loser.z,
+              loser.config.palette.coreHex,
+              loser.config.palette.rimHex,
+            );
+            loserRig.setShattered(true);
+            this.vfx.setVictorySpotlight(true, winner.x, winner.z, winner.config.palette.rimHex);
+            this.audio.play('shatterKO', ev.loser, 0.92);
+          } else {
+            this.audio.play('ko', ev.loser, 0.98);
+          }
+
           this.inputManager.rumble(1.0, 0.9, 360);
           this.finishRound(ev.winner, 'K.O.!');
           break;
@@ -1338,6 +2096,17 @@ export class GameEngine {
         2.4,
       );
     }
+    this.emitSnapshot();
+  }
+
+  private finalizeMatch(playerWon: boolean): void {
+    this.matchStats.won = playerWon;
+    this.matchStats.waveReached = this.survivalWave;
+    this.lastMatchGrade = computeMatchGrade(this.matchStats);
+    const updated = applyMatchToRecords(this.records, this.matchStats, this.dojoStats.parryStreak);
+    this.records = updated.records;
+    this.newRecordBadges = updated.newRecords;
+    savePlayerRecords(this.records);
     this.emitSnapshot();
   }
 

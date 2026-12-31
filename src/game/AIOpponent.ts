@@ -67,6 +67,7 @@ export class AIOpponent {
   private lightHitsQueued = 0;
   private lightTapCooldown = 0;
   private dojoAttackTimer = 1.0;
+  private clashTapTimer = 0.14;
   private reactedToAttack = false;
   private seed = 1337;
 
@@ -80,11 +81,22 @@ export class AIOpponent {
     this.lightTapCooldown = 0;
     this.dojoAttackTimer = 0.9;
     this.dojoComboRemaining = 0;
+    this.clashTapTimer = 0.14;
     this.reactedToAttack = false;
   }
 
   public getHeavyWindupForRound(roundNumber: number): number {
     return getAIRoundProfile(roundNumber).heavyWindup;
+  }
+
+  public thinkClashTap(dt: number, roundNumber: number): boolean {
+    this.clashTapTimer -= dt;
+    if (this.clashTapTimer <= 0) {
+      const rate = roundNumber >= 3 ? 0.11 : roundNumber === 2 ? 0.14 : 0.175;
+      this.clashTapTimer = rate * this.randRange(0.78, 1.24);
+      return true;
+    }
+    return false;
   }
 
   private rand(): number {
@@ -175,7 +187,8 @@ export class AIOpponent {
   ): FighterInput {
     const input = createEmptyInput();
     const baseProfile = getAIRoundProfile(roundNumber);
-    const paceScale = Math.max(0.75, Math.min(1.25, stageMultiplier));
+    const bossBoost = ai.isBoss && ai.bossPhase === 2 ? 1.25 : 1.0;
+    const paceScale = Math.max(0.75, Math.min(1.25, stageMultiplier * bossBoost));
     const profile: AIRoundProfile = {
       decisionMin: baseProfile.decisionMin / paceScale,
       decisionMax: baseProfile.decisionMax / paceScale,
@@ -237,9 +250,9 @@ export class AIOpponent {
     if (
       ai.canAct() &&
       ai.special >= ai.maxSpecial &&
-      dist < 0.58 &&
+      dist < 0.62 &&
       this.intent !== 'attack_special' &&
-      (roundNumber >= 2 || this.rand() < 0.55)
+      (roundNumber >= 2 || (ai.isBoss && ai.bossPhase === 2) || this.rand() < 0.55)
     ) {
       this.intent = 'attack_special';
       this.intentTimer = 0.4;

@@ -1,4 +1,9 @@
-import type { GamepadDiagnosticsSnapshot } from '../game/types';
+import { DEFAULT_GAMEPAD_BINDINGS } from '../game/types';
+import type {
+  GamepadBindings,
+  GamepadDiagnosticsSnapshot,
+  RemappableAction,
+} from '../game/types';
 
 export interface ControllerTesterCallbacks {
   onClose: () => void;
@@ -7,29 +12,33 @@ export interface ControllerTesterCallbacks {
   onToggleHudTelemetry: (enabled: boolean) => void;
   onSelectDevice: (key: string | null) => void;
   onRescan: () => void;
+  onBindAction: (action: RemappableAction, buttonIndex: number) => void;
+  onResetBindings: () => void;
 }
 
 interface MappedPadDef {
-  index: number;
+  id: string;
+  action?: RemappableAction;
+  fixedIndex?: number;
   label: string;
   role: string;
 }
 
 const MAPPED_PADS: readonly MappedPadDef[] = [
-  { index: 0, label: 'A', role: 'Light ×3' },
-  { index: 2, label: 'X', role: 'Heavy' },
-  { index: 1, label: 'B', role: 'Dash' },
-  { index: 3, label: 'Y', role: 'Special' },
-  { index: 4, label: 'L1 / LB', role: 'Block/Parry' },
-  { index: 5, label: 'R1 / RB', role: 'Special' },
-  { index: 8, label: 'Select', role: 'Recenter' },
-  { index: 9, label: 'Start', role: 'Menu/Reset' },
-  { index: 10, label: 'L3', role: 'Place Mode' },
-  { index: 11, label: 'R3', role: 'Aux' },
-  { index: 12, label: 'D-Up', role: 'Move / +' },
-  { index: 13, label: 'D-Down', role: 'Move / -' },
-  { index: 14, label: 'D-Left', role: 'Move / ↺' },
-  { index: 15, label: 'D-Right', role: 'Move / ↻' },
+  { id: 'light', action: 'light', label: 'A', role: 'Light ×3' },
+  { id: 'heavy', action: 'heavy', label: 'X', role: 'Heavy' },
+  { id: 'dash', action: 'dash', label: 'B', role: 'Dash' },
+  { id: 'specialAlt', action: 'specialAlt', label: 'Y', role: 'Special' },
+  { id: 'block', action: 'block', label: 'L1 / LB', role: 'Block/Parry' },
+  { id: 'special', action: 'special', label: 'R1 / RB', role: 'Special' },
+  { id: 'select', action: 'select', label: 'Select', role: 'Recenter' },
+  { id: 'start', action: 'start', label: 'Start', role: 'Pause/Reset' },
+  { id: 'place', action: 'place', label: 'L3', role: 'Place Mode' },
+  { id: 'r3', fixedIndex: 11, label: 'R3', role: 'Aux' },
+  { id: 'dup', fixedIndex: 12, label: 'D-Up', role: 'Move / Nav' },
+  { id: 'ddown', fixedIndex: 13, label: 'D-Down', role: 'Move / Nav' },
+  { id: 'dleft', fixedIndex: 14, label: 'D-Left', role: 'Move / Nav' },
+  { id: 'dright', fixedIndex: 15, label: 'D-Right', role: 'Move / Nav' },
 ];
 
 const KEYBOARD_MIRROR_KEYS: readonly string[] = [
@@ -86,7 +95,7 @@ export class ControllerTester {
   private readonly triggerR2Fill: HTMLDivElement;
   private readonly triggerR2Val: HTMLSpanElement;
 
-  private readonly mappedTiles = new Map<number, HTMLDivElement>();
+  private readonly mappedTiles = new Map<string, { el: HTMLDivElement; btnEl: HTMLSpanElement; roleEl: HTMLSpanElement }>();
   private readonly rawButtonsGrid: HTMLDivElement;
   private readonly rawButtonCells: Array<{ el: HTMLDivElement; valEl: HTMLSpanElement }> = [];
   private readonly rawAxesRow: HTMLDivElement;
@@ -97,10 +106,12 @@ export class ControllerTester {
   private readonly hudTelemetryToggle: HTMLInputElement;
   private readonly eventLogEl: HTMLDivElement;
 
-  private readonly verifiedButtons = new Set<number>();
+  private readonly verifiedButtons = new Set<string>();
   private readonly prevButtonPressed = new Map<number, boolean>();
   private readonly logEntries: string[] = [];
   private lastLoggedKeyTimestamp = 0;
+  private bindings: GamepadBindings = { ...DEFAULT_GAMEPAD_BINDINGS };
+  private listeningAction: RemappableAction | null = null;
 
   constructor(root: HTMLElement, callbacks: ControllerTesterCallbacks) {
     this.root = root;
@@ -115,6 +126,7 @@ export class ControllerTester {
           </div>
           <div class="tester-header-actions">
             <button id="tester-rescan-btn" class="hud-btn hud-btn-ghost" type="button">Rescan</button>
+            <button id="tester-reset-map-btn" class="hud-btn hud-btn-ghost" type="button">Reset Mapping</button>
             <button id="tester-reset-btn" class="hud-btn hud-btn-ghost" type="button">Reset Checks</button>
             <button id="tester-close-btn" class="hud-btn hud-btn-primary" type="button">Close <kbd>Esc</kbd></button>
           </div>
@@ -254,11 +266,41 @@ export class ControllerTester {
     const mappedGrid = this.q<HTMLDivElement>('#tester-mapped-grid');
     for (const def of MAPPED_PADS) {
       const tile = document.createElement('div');
-      tile.className = 'mapped-tile';
-      tile.innerHTML = `<span class="mapped-btn">${def.label}</span><span class="mapped-role">${def.role}</span>`;
+      tile.className = def.action ? 'mapped-tile remappable' : 'mapped-tile';
+      if (def.action) {
+        tile.setAttribute('role', 'button');
+        tile.tabIndex = 0;
+        tile.title = `Click to rebind ${def.role}`;
+      }
+      const btnEl = document.createElement('span');
+      btnEl.className = 'mapped-btn';
+      const roleEl = document.createElement('span');
+      roleEl.className = 'mapped-role';
+      roleEl.textContent = def.role;
+      tile.appendChild(btnEl);
+      tile.appendChild(roleEl);
+      if (def.action) {
+        const action = def.action;
+        const toggleListen = () => {
+          tile.blur();
+          this.listeningAction = this.listeningAction === action ? null : action;
+          this.refreshMappedTileLabels();
+          if (this.listeningAction) {
+            this.pushLog(`Listening for "${def.role}" — press any gamepad button…`);
+          }
+        };
+        tile.addEventListener('click', toggleListen);
+        tile.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleListen();
+          }
+        });
+      }
       mappedGrid.appendChild(tile);
-      this.mappedTiles.set(def.index, tile);
+      this.mappedTiles.set(def.id, { el: tile, btnEl, roleEl });
     }
+    this.refreshMappedTileLabels();
 
     const kbMirror = this.q<HTMLDivElement>('#tester-kb-mirror');
     for (const label of KEYBOARD_MIRROR_KEYS) {
@@ -273,6 +315,8 @@ export class ControllerTester {
     const closeBtn = this.q<HTMLButtonElement>('#tester-close-btn');
     closeBtn.addEventListener('click', () => {
       closeBtn.blur();
+      this.listeningAction = null;
+      this.refreshMappedTileLabels();
       this.callbacks.onClose();
     });
 
@@ -281,6 +325,16 @@ export class ControllerTester {
       rescanBtn.blur();
       this.callbacks.onRescan();
       this.pushLog('Rescanned gamepads & XR inputSources');
+    });
+
+    const resetMapBtn = this.q<HTMLButtonElement>('#tester-reset-map-btn');
+    resetMapBtn.addEventListener('click', () => {
+      resetMapBtn.blur();
+      this.listeningAction = null;
+      this.bindings = { ...DEFAULT_GAMEPAD_BINDINGS };
+      this.callbacks.onResetBindings();
+      this.refreshMappedTileLabels();
+      this.pushLog('Reset gamepad mapping to default layout');
     });
 
     const resetBtn = this.q<HTMLButtonElement>('#tester-reset-btn');
@@ -319,6 +373,35 @@ export class ControllerTester {
     return el as T;
   }
 
+  private getButtonIndexForDef(def: MappedPadDef): number {
+    return def.action ? this.bindings[def.action] : (def.fixedIndex ?? 0);
+  }
+
+  private refreshMappedTileLabels(): void {
+    for (const def of MAPPED_PADS) {
+      const refs = this.mappedTiles.get(def.id);
+      if (!refs) continue;
+      const isListening = Boolean(def.action && this.listeningAction === def.action);
+      refs.el.classList.toggle('listening', isListening);
+      if (isListening) {
+        refs.btnEl.textContent = 'Press btn…';
+        refs.roleEl.textContent = def.role;
+      } else if (def.action) {
+        const boundIdx = this.bindings[def.action];
+        refs.btnEl.textContent = `${def.label} · B${boundIdx}`;
+        refs.roleEl.textContent = def.role;
+      } else {
+        refs.btnEl.textContent = def.label;
+        refs.roleEl.textContent = def.role;
+      }
+    }
+  }
+
+  public setBindings(bindings: GamepadBindings): void {
+    this.bindings = { ...bindings };
+    this.refreshMappedTileLabels();
+  }
+
   public setHudTelemetryChecked(checked: boolean): void {
     this.hudTelemetryToggle.checked = checked;
   }
@@ -330,11 +413,13 @@ export class ControllerTester {
 
   public resetChecks(): void {
     this.verifiedButtons.clear();
+    this.listeningAction = null;
     this.logEntries.length = 0;
     this.eventLogEl.textContent = 'Checks reset — press buttons to verify.';
-    for (const tile of this.mappedTiles.values()) {
-      tile.classList.remove('verified');
+    for (const refs of this.mappedTiles.values()) {
+      refs.el.classList.remove('verified', 'listening');
     }
+    this.refreshMappedTileLabels();
   }
 
   public update(diag: GamepadDiagnosticsSnapshot): void {
@@ -391,7 +476,7 @@ export class ControllerTester {
     } else {
       this.wakeBanner.classList.remove('danger');
       this.wakeBanner.textContent =
-        'Press any button or move a stick to wake the Gamepad API, or click Rescan. If buttons appear in "Last Key" above, your controller is paired in Android Keyboard/HID mode — switch it to X-Input / Xbox mode if possible.';
+        'Press any button or move a stick to wake the Gamepad API, or click Rescan. Click any mapped tile below to rebind a button.';
     }
 
     if (diag.connected) {
@@ -472,23 +557,46 @@ export class ControllerTester {
     this.triggerR2Fill.style.width = `${Math.round(Math.min(1, r2Val) * 100)}%`;
     this.triggerR2Val.textContent = r2Val.toFixed(2);
 
-    // Update mapped action pads & record newly pressed events
-    for (const def of MAPPED_PADS) {
-      const btn = diag.buttons[def.index];
+    // Track rising edges across all raw buttons for click-to-rebind capture & logging
+    const newlyPressed: number[] = [];
+    const totalBtns = diag.buttons.length;
+    for (let idx = 0; idx < totalBtns; idx += 1) {
+      const btn = diag.buttons[idx];
       const active = Boolean(btn && (btn.pressed || btn.value > 0.5));
-      const tile = this.mappedTiles.get(def.index);
-      if (tile) {
-        tile.classList.toggle('active', active);
-        if (active) {
-          this.verifiedButtons.add(def.index);
-        }
-        tile.classList.toggle('verified', this.verifiedButtons.has(def.index));
-      }
-      const prev = this.prevButtonPressed.get(def.index) ?? false;
+      const prev = this.prevButtonPressed.get(idx) ?? false;
       if (active && !prev) {
-        this.pushLog(`B${def.index} (${def.label}) → ${def.role}`);
+        newlyPressed.push(idx);
       }
-      this.prevButtonPressed.set(def.index, active);
+      this.prevButtonPressed.set(idx, active);
+    }
+
+    if (this.listeningAction !== null && newlyPressed.length > 0) {
+      const capturedBtn = newlyPressed[0];
+      const action = this.listeningAction;
+      this.listeningAction = null;
+      this.bindings[action] = capturedBtn;
+      this.callbacks.onBindAction(action, capturedBtn);
+      this.refreshMappedTileLabels();
+      const def = MAPPED_PADS.find((m) => m.action === action);
+      this.pushLog(`Rebound ${def?.role ?? action} → B${capturedBtn}`);
+    }
+
+    // Update mapped action pads using current bindings
+    for (const def of MAPPED_PADS) {
+      const btnIdx = this.getButtonIndexForDef(def);
+      const btn = diag.buttons[btnIdx];
+      const active = Boolean(btn && (btn.pressed || btn.value > 0.5));
+      const refs = this.mappedTiles.get(def.id);
+      if (refs) {
+        refs.el.classList.toggle('active', active);
+        if (active) {
+          this.verifiedButtons.add(def.id);
+        }
+        refs.el.classList.toggle('verified', this.verifiedButtons.has(def.id));
+      }
+      if (newlyPressed.includes(btnIdx)) {
+        this.pushLog(`B${btnIdx} (${def.label}) → ${def.role}`);
+      }
     }
 
     // Ensure raw button matrix cells match reported count

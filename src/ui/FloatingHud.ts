@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { ROUNDS_TO_WIN } from '../game/types';
+import { ARENA_RADIUS, ROUNDS_TO_WIN } from '../game/types';
 import type {
+  ClashState,
   DojoStats,
   GameMode,
   HudInputTelemetry,
@@ -20,6 +21,13 @@ export interface FloatingHudContext {
   placementScale: number;
   placementHitLocked: boolean;
   hudInputTelemetry?: HudInputTelemetry;
+  arenaThemeName?: string;
+  survivalWave?: number;
+  activePerkCount?: number;
+  clash?: ClashState;
+  effectiveRadius?: number;
+  isVersus?: boolean;
+  isExhibition?: boolean;
 }
 
 export class FloatingHud {
@@ -91,15 +99,26 @@ export class FloatingHud {
       player.special >= player.maxSpecial ||
       ai.special >= ai.maxSpecial ||
       player.overdriveActive ||
-      ai.overdriveActive
+      ai.overdriveActive ||
+      context.clash?.active
         ? Math.floor(this.elapsed * 8)
         : 0;
+
+    const effR = context.effectiveRadius ?? ARENA_RADIUS;
+    const suddenDeath = effR < ARENA_RADIUS - 0.02;
 
     const hash = [
       context.playerConfig.key,
       context.aiConfig.key,
       context.mode,
       context.arcadeStage,
+      context.survivalWave ?? 1,
+      context.activePerkCount ?? 0,
+      context.arenaThemeName ?? '',
+      context.isVersus ? 1 : 0,
+      context.isExhibition ? 1 : 0,
+      suddenDeath ? 1 : 0,
+      context.clash?.active ? `C${context.clash.balance.toFixed(2)}` : '',
       context.placementActive ? 1 : 0,
       context.placementScale.toFixed(1),
       context.placementHitLocked ? 1 : 0,
@@ -120,6 +139,7 @@ export class FloatingHud {
       ai.roundsWon,
       ai.comboCount,
       ai.overdriveActive ? 1 : 0,
+      ai.isBoss ? `${Math.round(ai.bossArmor)}/${ai.bossPhase}` : '',
       roundNumber,
       Math.ceil(roundTimeLeft),
       phase,
@@ -139,7 +159,8 @@ export class FloatingHud {
     if (
       this.drawCooldown > 0 &&
       phase === 'fighting' &&
-      Math.abs(player.hp - this.playerHpTrail) > 0.5
+      Math.abs(player.hp - this.playerHpTrail) > 0.5 &&
+      !context.clash?.active
     ) {
       return;
     }
@@ -171,25 +192,39 @@ export class FloatingHud {
     this.drawBracketFrame(ctx, 18, 22, 412, 118, context.playerConfig.palette.hudPrimaryCss, 'left');
     this.drawBracketFrame(ctx, w - 430, 22, 412, 118, context.aiConfig.palette.hudPrimaryCss, 'right');
 
+    const effR = context.effectiveRadius ?? ARENA_RADIUS;
+    const suddenDeath = effR < ARENA_RADIUS - 0.02 && phase === 'fighting';
+
     // Center mode / round / timer module
-    ctx.fillStyle = 'rgba(20, 68, 92, 0.34)';
-    ctx.strokeStyle = 'rgba(200, 250, 255, 0.85)';
-    ctx.lineWidth = 2.5;
+    ctx.fillStyle = suddenDeath ? 'rgba(120, 24, 38, 0.42)' : 'rgba(20, 68, 92, 0.34)';
+    ctx.strokeStyle = suddenDeath ? '#ff5268' : 'rgba(200, 250, 255, 0.85)';
+    ctx.lineWidth = suddenDeath ? 3.5 : 2.5;
     this.roundRect(ctx, cx - 76, 16, 152, 112, 18);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#d4faff';
-    ctx.font = '700 16px "Orbitron", "Segoe UI", sans-serif';
+    ctx.fillStyle = suddenDeath ? '#ffb3bd' : '#d4faff';
+    ctx.font = '700 15px "Orbitron", "Segoe UI", sans-serif';
 
-    const headerLabel =
-      context.mode === 'training'
+    const headerLabel = suddenDeath
+      ? 'SUDDEN DEATH'
+      : context.mode === 'training'
         ? 'PRACTICE'
-        : context.mode === 'arcade'
-          ? `STG ${context.arcadeStage}/3 · R${Math.min(3, roundNumber)}`
-          : `ROUND ${Math.min(3, roundNumber)}/3`;
+        : context.mode === 'survival'
+          ? `SURV W${context.survivalWave ?? 1}`
+          : context.mode === 'boss'
+            ? `APEX BOSS`
+            : context.mode === 'versus'
+              ? `2P VS · R${Math.min(3, roundNumber)}`
+              : context.mode === 'exhibition'
+                ? 'AI VS AI'
+                : context.mode === 'arcade'
+                  ? context.arcadeStage >= 4
+                    ? 'STG 4 · BOSS'
+                    : `STG ${context.arcadeStage}/4 · R${Math.min(3, roundNumber)}`
+                  : `ROUND ${Math.min(3, roundNumber)}/3`;
     ctx.fillText(headerLabel, cx, 40);
 
     if (context.mode === 'training') {
@@ -200,13 +235,24 @@ export class FloatingHud {
       ctx.fillText('∞', cx, 86);
     } else {
       const timeVal = Math.max(0, Math.ceil(roundTimeLeft));
-      ctx.fillStyle = timeVal <= 10 && phase === 'fighting' ? '#ffd147' : '#ffffff';
-      ctx.shadowColor = timeVal <= 10 ? '#ff9d00' : context.playerConfig.palette.hudPrimaryCss;
+      ctx.fillStyle = suddenDeath || (timeVal <= 10 && phase === 'fighting') ? '#ffd147' : '#ffffff';
+      ctx.shadowColor = suddenDeath || timeVal <= 10 ? '#ff455c' : context.playerConfig.palette.hudPrimaryCss;
       ctx.shadowBlur = 14;
       ctx.font = '800 54px "Orbitron", "Segoe UI", sans-serif';
       ctx.fillText(String(timeVal).padStart(2, '0'), cx, 86);
     }
     ctx.shadowBlur = 0;
+
+    const p1Name = context.isVersus
+      ? `${context.playerConfig.name} (P1)`
+      : context.isExhibition
+        ? `${context.playerConfig.name} (AI)`
+        : context.playerConfig.name;
+    const p2Name = context.isVersus
+      ? `${context.aiConfig.name} (P2)`
+      : context.isExhibition
+        ? `${context.aiConfig.name} (AI)`
+        : context.aiConfig.name;
 
     // Left Fighter Panel
     this.drawFighterPanel(
@@ -214,11 +260,11 @@ export class FloatingHud {
       36,
       player,
       this.playerHpTrail,
-      context.playerConfig.name,
+      p1Name,
       context.playerConfig.palette.hudPrimaryCss,
       context.playerConfig.palette.hudSecondaryCss,
       false,
-      context.mode !== 'training',
+      context.mode !== 'training' && context.mode !== 'survival' && context.mode !== 'boss',
     );
 
     // Right Fighter Panel
@@ -227,18 +273,74 @@ export class FloatingHud {
       w - 36 - 376,
       ai,
       this.aiHpTrail,
-      context.aiConfig.name,
+      p2Name,
       context.aiConfig.palette.hudPrimaryCss,
       context.aiConfig.palette.hudSecondaryCss,
       true,
-      context.mode !== 'training',
+      context.mode !== 'training' && context.mode !== 'survival' && context.mode !== 'boss',
     );
+
+    // Boss Core Armor bar & Phase 2 badge right under AI panel
+    if (ai.isBoss) {
+      const ax = w - 36 - 376;
+      const barY = 148;
+      if (ai.bossArmor > 0 && ai.bossMaxArmor > 0) {
+        const pct = Math.max(0, Math.min(1, ai.bossArmor / ai.bossMaxArmor));
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+        this.roundRect(ctx, ax, barY, 376, 12, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffe44d';
+        this.roundRect(ctx, ax + 376 * (1 - pct), barY, 376 * pct, 12, 4);
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#fff5b5';
+        ctx.font = '800 11px "Orbitron", "Segoe UI", sans-serif';
+        ctx.fillText(`CORE ARMOR ${Math.round(ai.bossArmor)}`, ax + 6, barY + 6.5);
+      } else if (ai.bossPhase === 2) {
+        this.drawSmallTag(ctx, w - 125, 168, 'PHASE 2 ENRAGE', '#ff5ce6', 180);
+      }
+    }
 
     // Placement Mode overlay strip replaces lower banners when active
     if (context.placementActive) {
       const lockText = context.placementHitLocked ? 'SURFACE LOCKED' : 'FREE PLACE';
       const text = `PLACE · ${context.placementScale.toFixed(1)}× · ${lockText}`;
       this.drawCenterBanner(ctx, cx, 198, text, '#28ff9c');
+      ctx.restore();
+      this.texture.needsUpdate = true;
+      return;
+    }
+
+    // Spark Clash Tug-of-War Meter
+    if (context.clash?.active) {
+      const barW = 540;
+      const barH = 30;
+      const bx = cx - barW / 2;
+      const by = 186;
+      ctx.fillStyle = 'rgba(18, 48, 72, 0.62)';
+      ctx.strokeStyle = '#ffe44d';
+      ctx.lineWidth = 3;
+      this.roundRect(ctx, bx, by, barW, barH, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      const split = Math.max(0.08, Math.min(0.92, 0.5 + context.clash.balance * 0.45));
+      const p1W = Math.round(barW * split);
+      ctx.fillStyle = '#00f5ff';
+      this.roundRect(ctx, bx + 3, by + 3, Math.max(8, p1W - 3), barH - 6, 7);
+      ctx.fill();
+      ctx.fillStyle = '#ff4b66';
+      this.roundRect(ctx, bx + p1W, by + 3, Math.max(8, barW - p1W - 3), barH - 6, 7);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = '900 18px "Orbitron", "Segoe UI", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#ffe44d';
+      ctx.shadowBlur = 12;
+      ctx.fillText('CLASH! TAP FAST!', cx, by + barH / 2 + 1);
+      ctx.shadowBlur = 0;
+
       ctx.restore();
       this.texture.needsUpdate = true;
       return;
@@ -253,11 +355,13 @@ export class FloatingHud {
         this.drawComboBadge(ctx, 210, 170, player.comboCount, context.playerConfig.palette.hudPrimaryCss);
       } else if (player.overdriveActive) {
         this.drawSmallTag(ctx, 130, 168, 'OVERDRIVE +15%', '#ffe44d');
+      } else if (context.mode === 'survival' && (context.activePerkCount ?? 0) > 0) {
+        this.drawSmallTag(ctx, 118, 168, `${context.activePerkCount} PERK${context.activePerkCount === 1 ? '' : 'S'}`, '#84ffcf', 150);
       }
 
       if (ai.comboCount >= 2) {
         this.drawComboBadge(ctx, w - 210, 170, ai.comboCount, context.aiConfig.palette.hudPrimaryCss);
-      } else if (ai.overdriveActive) {
+      } else if (ai.overdriveActive && !ai.isBoss) {
         this.drawSmallTag(ctx, w - 130, 168, 'OVERDRIVE +15%', '#ff8c2e');
       }
     }

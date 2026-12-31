@@ -1,3 +1,5 @@
+import { createDefaultModifiers } from './progression';
+import type { FighterModifiers } from './progression';
 import { MONSTER_ROSTER } from './roster';
 import type { MonsterConfig, MonsterKey } from './roster';
 import {
@@ -31,11 +33,19 @@ import type {
   FighterInput,
 } from './types';
 
+function angleDeltaAbs(a: number, b: number): number {
+  let diff = Math.abs(a - b);
+  while (diff > Math.PI * 2) diff -= Math.PI * 2;
+  if (diff > Math.PI) diff = Math.PI * 2 - diff;
+  return diff;
+}
+
 export class Fighter {
   public readonly id: FighterId;
   public readonly radius: number = FIGHTER_RADIUS;
   public monsterKey: MonsterKey;
   public config: MonsterConfig;
+  public modifiers: FighterModifiers = createDefaultModifiers();
 
   public x = 0;
   public z = 0;
@@ -62,6 +72,7 @@ export class Fighter {
   public attackHasHit = false;
   public comboStep = 0;
   public comboChainQueued = false;
+  public comboChainKind: 'light' | 'launcher' = 'light';
 
   public dashInvulnTimer = 0;
   public dashCooldown = 0;
@@ -85,11 +96,19 @@ export class Fighter {
   public timeSinceDamaged = 0;
   public strideDistance = 0;
 
+  // Boss fields (active for Chrono-Titan or configured boss)
+  public isBoss = false;
+  public bossArmor = 0;
+  public bossMaxArmor = 0;
+  public bossPhase: 1 | 2 = 1;
+
   constructor(id: FighterId, monsterKey?: MonsterKey) {
     this.id = id;
     const key = monsterKey ?? (id === 'player' ? 'volt-lynx' : 'magma-rex');
     this.monsterKey = key;
     this.config = MONSTER_ROSTER[key];
+    this.isBoss = Boolean(this.config.isBoss);
+    this.bossMaxArmor = this.isBoss ? 40 : 0;
     this.maxHp = this.config.maxHp;
     this.resetForRound();
   }
@@ -97,12 +116,34 @@ export class Fighter {
   public setMonster(monsterKey: MonsterKey): void {
     this.monsterKey = monsterKey;
     this.config = MONSTER_ROSTER[monsterKey];
-    this.maxHp = this.config.maxHp;
+    this.configureBoss(Boolean(this.config.isBoss));
+    this.maxHp = this.config.maxHp + this.modifiers.maxHpBonus;
     this.resetForRound();
   }
 
+  public configureBoss(enabled: boolean): void {
+    this.isBoss = enabled;
+    this.bossMaxArmor = enabled ? 40 : 0;
+    this.bossArmor = this.bossMaxArmor;
+    this.bossPhase = 1;
+  }
+
+  public setModifiers(mods: FighterModifiers): void {
+    const prevMax = this.maxHp;
+    this.modifiers = { ...mods };
+    this.maxHp = Math.max(40, this.config.maxHp + mods.maxHpBonus);
+    if (this.maxHp > prevMax) {
+      this.hp += this.maxHp - prevMax;
+    }
+    this.hp = Math.min(this.hp, this.maxHp);
+  }
+
   public getEffectiveParryWindow(): number {
-    return PARRY_WINDOW + this.config.parryWindowBonus;
+    return PARRY_WINDOW + this.config.parryWindowBonus + this.modifiers.parryWindowBonus;
+  }
+
+  public getEffectiveDashCost(): number {
+    return Math.max(6, FIGHTER_DASH_COST + this.modifiers.dashCostDelta);
   }
 
   public resetForRound(): void {
@@ -111,7 +152,7 @@ export class Fighter {
     this.vx = 0;
     this.vz = 0;
     this.facingAngle = this.id === 'player' ? Math.PI / 2 : -Math.PI / 2;
-    this.maxHp = this.config.maxHp;
+    this.maxHp = Math.max(40, this.config.maxHp + this.modifiers.maxHpBonus);
     this.hp = this.maxHp;
     this.stamina = this.maxStamina;
     this.state = 'idle';
@@ -125,6 +166,7 @@ export class Fighter {
     this.attackHasHit = false;
     this.comboStep = 0;
     this.comboChainQueued = false;
+    this.comboChainKind = 'light';
     this.dashInvulnTimer = 0;
     this.dashCooldown = 0;
     this.parryWindowTimer = 0;
@@ -142,6 +184,8 @@ export class Fighter {
     this.lastHitTakenTimer = 0;
     this.timeSinceDamaged = 0;
     this.strideDistance = 0;
+    this.bossArmor = this.isBoss ? this.bossMaxArmor : 0;
+    this.bossPhase = 1;
   }
 
   public resetForMatch(): void {
@@ -227,6 +271,7 @@ export class Fighter {
     this.attackRecovery = spec.recovery;
     this.attackHasHit = false;
     this.comboChainQueued = false;
+    this.comboChainKind = 'light';
     this.specialStepCount = 0;
 
     if (kind === 'light1') {
@@ -238,7 +283,7 @@ export class Fighter {
     } else if (kind === 'light3') {
       this.state = 'light_attack';
       this.comboStep = 3;
-    } else if (kind === 'heavy') {
+    } else if (kind === 'heavy' || kind === 'launcher') {
       this.state = 'heavy_attack';
       this.comboStep = 0;
     } else {
@@ -254,8 +299,9 @@ export class Fighter {
     return true;
   }
 
-  public startDash(dirX: number, dirZ: number): boolean {
-    if (this.dashCooldown > 0 || this.stamina < FIGHTER_DASH_COST) return false;
+  public startDash(dirX: number, dirZ: number, extraCost: number = 0): boolean {
+    const totalCost = this.getEffectiveDashCost() + extraCost;
+    if (this.dashCooldown > 0 || this.stamina < totalCost) return false;
 
     let nx = dirX;
     let nz = dirZ;
@@ -268,14 +314,15 @@ export class Fighter {
       nz /= len;
     }
 
-    this.stamina = Math.max(0, this.stamina - FIGHTER_DASH_COST);
+    this.stamina = Math.max(0, this.stamina - totalCost);
     this.staminaRegenDelay = STAMINA_REGEN_DELAY;
     this.state = 'dash';
     this.stateTimer = 0;
     this.stateDuration = FIGHTER_DASH_DURATION;
     this.activeAttack = null;
+    this.comboChainQueued = false;
     this.dashInvulnTimer = FIGHTER_DASH_INVULN;
-    this.dashCooldown = FIGHTER_DASH_COOLDOWN;
+    this.dashCooldown = FIGHTER_DASH_COOLDOWN * this.modifiers.dashCooldownMult;
     const dashSpeed = FIGHTER_DASH_SPEED * this.config.dashSpeedMult;
     this.vx = nx * dashSpeed;
     this.vz = nz * dashSpeed;
@@ -299,10 +346,10 @@ export class Fighter {
     }
   }
 
-  public applyWallSplat(kbX: number, kbZ: number): void {
+  public applyWallSplat(kbX: number, kbZ: number, stunDuration: number = WALL_SPLAT_STUN): void {
     this.state = 'wall_splat';
     this.stateTimer = 0;
-    this.stateDuration = WALL_SPLAT_STUN;
+    this.stateDuration = stunDuration;
     this.activeAttack = null;
     this.comboChainQueued = false;
     this.comboStep = 0;
@@ -371,6 +418,8 @@ export class Fighter {
     events: CombatEvent[],
     heavyWindupOverride?: number,
     combatEnabled: boolean = true,
+    effectiveArenaRadius: number = ARENA_RADIUS,
+    chargedPylonAngles?: readonly number[],
   ): void {
     this.dashInvulnTimer = Math.max(0, this.dashInvulnTimer - dt);
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
@@ -394,6 +443,10 @@ export class Fighter {
       this.blockHeldTime = 0;
     }
 
+    if (this.state === 'clash') {
+      return;
+    }
+
     // Regenerate stamina outside attack/dash/hitstun delay
     if (
       this.staminaRegenDelay <= 0 &&
@@ -411,7 +464,7 @@ export class Fighter {
     this.stateTimer += dt;
 
     if (this.state === 'ko' || this.state === 'victory') {
-      this.integrateVelocity(dt, 6.2, events);
+      this.integrateVelocity(dt, 6.2, events, effectiveArenaRadius, chargedPylonAngles);
       return;
     }
 
@@ -437,7 +490,7 @@ export class Fighter {
           z: this.z,
         });
       }
-      this.integrateVelocity(dt, 5.8, events);
+      this.integrateVelocity(dt, 5.8, events, effectiveArenaRadius, chargedPylonAngles);
       if (this.stateTimer >= this.stateDuration) {
         this.state = 'idle';
         this.stateTimer = 0;
@@ -447,7 +500,7 @@ export class Fighter {
     }
 
     if (this.state === 'dash') {
-      this.integrateVelocity(dt, 3.8, events);
+      this.integrateVelocity(dt, 3.8, events, effectiveArenaRadius, chargedPylonAngles);
       if (this.stateTimer >= this.stateDuration) {
         this.state = 'idle';
         this.stateTimer = 0;
@@ -461,14 +514,41 @@ export class Fighter {
       const prevElapsed = this.attackElapsed;
       this.attackElapsed += dt;
 
+      // Dash-Cancel out of finisher / heavy / launcher recovery
+      if (
+        combatEnabled &&
+        this.isAttackInRecovery() &&
+        (this.activeAttack === 'light3' ||
+          this.activeAttack === 'heavy' ||
+          this.activeAttack === 'launcher') &&
+        input.dashPressed &&
+        this.dashCooldown <= 0 &&
+        this.stamina >= this.getEffectiveDashCost() + 6
+      ) {
+        if (this.startDash(input.moveX, input.moveZ, 6)) {
+          events.push({
+            type: 'dash_cancel',
+            fighter: this.id,
+            x: this.x,
+            z: this.z,
+          });
+          return;
+        }
+      }
+
       if (
         combatEnabled &&
         this.state === 'light_attack' &&
         this.comboStep < 3 &&
-        input.lightPressed &&
         this.attackElapsed > 0.04
       ) {
-        this.comboChainQueued = true;
+        if (input.heavyPressed && this.stamina >= ATTACK_SPECS.launcher.staminaCost) {
+          this.comboChainQueued = true;
+          this.comboChainKind = 'launcher';
+        } else if (input.lightPressed && this.comboChainKind !== 'launcher') {
+          this.comboChainQueued = true;
+          this.comboChainKind = 'light';
+        }
       }
 
       // Special unleash trigger right when windup finishes
@@ -479,6 +559,12 @@ export class Fighter {
       ) {
         if (this.monsterKey === 'aegis-golem') {
           this.hp = Math.min(this.maxHp, this.hp + 12);
+        }
+        if (this.modifiers.vampiricSpecialHealRatio > 0) {
+          this.hp = Math.min(
+            this.maxHp,
+            this.hp + Math.round(this.maxHp * this.modifiers.vampiricSpecialHealRatio),
+          );
         }
         events.push({
           type: 'special_unleash',
@@ -491,7 +577,7 @@ export class Fighter {
 
       // Per-monster multi-step signature special logic
       if (this.activeAttack === 'special' && this.isAttackActive()) {
-        this.stepSignatureSpecial(opponentX, opponentZ, events);
+        this.stepSignatureSpecial(opponentX, opponentZ, events, effectiveArenaRadius);
       }
 
       const inEarlyChainWindow =
@@ -502,7 +588,12 @@ export class Fighter {
 
       if (inEarlyChainWindow) {
         this.faceTowards(opponentX, opponentZ, 0.72);
-        const nextKind: AttackKind = this.comboStep === 1 ? 'light2' : 'light3';
+        const nextKind: AttackKind =
+          this.comboChainKind === 'launcher'
+            ? 'launcher'
+            : this.comboStep === 1
+              ? 'light2'
+              : 'light3';
         if (this.startAttack(nextKind)) {
           events.push({
             type: 'attack_start',
@@ -515,11 +606,12 @@ export class Fighter {
         }
       }
 
-      this.integrateVelocity(dt, 6.8, events);
+      this.integrateVelocity(dt, 6.8, events, effectiveArenaRadius, chargedPylonAngles);
 
       if (this.attackElapsed >= this.stateDuration) {
         this.activeAttack = null;
         this.comboChainQueued = false;
+        this.comboChainKind = 'light';
         this.comboStep = 0;
         this.state = 'idle';
         this.stateTimer = 0;
@@ -543,7 +635,7 @@ export class Fighter {
         }
       }
 
-      if (input.dashPressed && this.dashCooldown <= 0 && this.stamina >= FIGHTER_DASH_COST) {
+      if (input.dashPressed && this.dashCooldown <= 0 && this.stamina >= this.getEffectiveDashCost()) {
         if (this.startDash(input.moveX, input.moveZ)) {
           events.push({
             type: 'dash',
@@ -631,13 +723,14 @@ export class Fighter {
     }
 
     this.faceTowards(opponentX, opponentZ, dt * 10);
-    this.integrateVelocity(dt, 0, events);
+    this.integrateVelocity(dt, 0, events, effectiveArenaRadius, chargedPylonAngles);
   }
 
   private stepSignatureSpecial(
     opponentX: number,
     opponentZ: number,
     events: CombatEvent[],
+    effectiveArenaRadius: number,
   ): void {
     const activeT = this.attackElapsed - this.attackWindup;
 
@@ -657,7 +750,7 @@ export class Fighter {
         if (dist > 0.28) {
           this.x += nx * blinkDist;
           this.z += nz * blinkDist;
-          const maxD = ARENA_RADIUS - this.radius;
+          const maxD = Math.max(0.18, effectiveArenaRadius - this.radius);
           const cd = Math.hypot(this.x, this.z);
           if (cd > maxD && cd > 1e-6) {
             this.x = (this.x / cd) * maxD;
@@ -689,6 +782,22 @@ export class Fighter {
           z: opponentZ,
         });
       }
+    } else if (this.monsterKey === 'chrono-titan') {
+      // Chrono Nova Pulse: 2 sweeping blasts (3 in Phase 2)
+      const maxSteps = this.bossPhase === 2 ? 3 : 2;
+      const interval = this.bossPhase === 2 ? 0.15 : 0.20;
+      const expectedStep = Math.min(maxSteps, Math.floor(activeT / interval) + 1);
+      if (expectedStep > this.specialStepCount) {
+        this.specialStepCount = expectedStep;
+        events.push({
+          type: 'special_strike',
+          attacker: this.id,
+          monsterKey: 'chrono-titan',
+          step: expectedStep,
+          x: opponentX,
+          z: opponentZ,
+        });
+      }
     } else if (this.monsterKey === 'zephyr-mantis') {
       // Cyclone Vortex: 3 rapid advancing multi-hit scythe spins
       const interval = 0.14;
@@ -711,7 +820,13 @@ export class Fighter {
     }
   }
 
-  private integrateVelocity(dt: number, dragRate: number, events: CombatEvent[]): void {
+  private integrateVelocity(
+    dt: number,
+    dragRate: number,
+    events: CombatEvent[],
+    effectiveArenaRadius: number,
+    chargedPylonAngles?: readonly number[],
+  ): void {
     if (dragRate > 0) {
       const damping = Math.max(0, 1 - dragRate * dt);
       this.vx *= damping;
@@ -721,8 +836,8 @@ export class Fighter {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
 
-    // Circular arena boundary clamping + Wall-Splat trigger on hard knockbacks
-    const maxDist = ARENA_RADIUS - this.radius;
+    // Circular arena boundary clamping + Wall-Splat & Storm Pylon shock trigger
+    const maxDist = Math.max(0.18, effectiveArenaRadius - this.radius);
     const dist = Math.hypot(this.x, this.z);
     if (dist > maxDist && dist > 1e-6) {
       const nx = this.x / dist;
@@ -733,20 +848,33 @@ export class Fighter {
       const outwardVel = this.vx * nx + this.vz * nz;
       if (outwardVel > 0) {
         const angle = Math.atan2(this.z, this.x);
+        const nearChargedPylon =
+          chargedPylonAngles !== undefined &&
+          chargedPylonAngles.some((pAng) => angleDeltaAbs(angle, pAng) < 0.42);
+
         if (
           this.state === 'hitstun' &&
           !this.wallSplatUsedInCombo &&
           outwardVel >= WALL_SPLAT_VELOCITY
         ) {
-          this.applyWallSplat(-nx * 0.62, -nz * 0.62);
+          this.applyWallSplat(-nx * 0.62, -nz * 0.62, nearChargedPylon ? 0.9 : WALL_SPLAT_STUN);
           events.push({
             type: 'wall_splat',
             attacker: this.lastAttackerId ?? (this.id === 'player' ? 'ai' : 'player'),
             defender: this.id,
             angle,
-            x: nx * ARENA_RADIUS,
-            z: nz * ARENA_RADIUS,
+            x: nx * effectiveArenaRadius,
+            z: nz * effectiveArenaRadius,
           });
+          if (nearChargedPylon) {
+            events.push({
+              type: 'shock_pylon',
+              fighter: this.id,
+              angle,
+              x: nx * effectiveArenaRadius,
+              z: nz * effectiveArenaRadius,
+            });
+          }
           return;
         }
 
@@ -755,9 +883,20 @@ export class Fighter {
             type: 'wall_bounce',
             fighter: this.id,
             angle,
-            x: nx * ARENA_RADIUS,
-            z: nz * ARENA_RADIUS,
+            x: nx * effectiveArenaRadius,
+            z: nz * effectiveArenaRadius,
           });
+          if (nearChargedPylon && this.state === 'hitstun' && !this.wallSplatUsedInCombo) {
+            this.applyWallSplat(-nx * 0.55, -nz * 0.55, 0.9);
+            events.push({
+              type: 'shock_pylon',
+              fighter: this.id,
+              angle,
+              x: nx * effectiveArenaRadius,
+              z: nz * effectiveArenaRadius,
+            });
+            return;
+          }
         }
         this.vx -= nx * outwardVel * 1.35;
         this.vz -= nz * outwardVel * 1.35;

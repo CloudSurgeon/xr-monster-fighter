@@ -7,6 +7,12 @@ import { collectActiveDangerZones, stepCombat } from '../CombatSystem';
 import { AIOpponent, getAIRoundProfile } from '../AIOpponent';
 import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from '../roster';
 import {
+  buildModifiersFromPerks,
+  computeMatchGrade,
+  createEmptyMatchStats,
+  pickRandomPerks,
+} from '../progression';
+import {
   ARENA_MAX_SCALE,
   ARENA_MIN_SCALE,
   ARENA_RADIUS,
@@ -18,7 +24,7 @@ import {
   PARRY_WINDOW,
   createEmptyInput,
 } from '../types';
-import type { SpecialHazard } from '../types';
+import type { ArenaOrb, ClashState, SpecialHazard } from '../types';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -735,3 +741,333 @@ describe('InputManager configurable deadzone & gamepad diagnostics', () => {
     }
   });
 });
+
+describe('6-pillar upgrade mechanics', () => {
+  it('chains Light → Light → Heavy into launcher target combo and supports recovery dash-cancel', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.14;
+    ai.x = 0.14;
+    const idle = createEmptyInput();
+
+    let sawLauncher = false;
+    let sawDashCancel = false;
+
+    // Frame 1: start light1
+    const lightPress = { ...idle, lightPressed: true };
+    stepCombat(player, ai, lightPress, idle, 0.02);
+    // Advance past 0.04s and queue light2
+    for (let i = 0; i < 4; i += 1) {
+      stepCombat(player, ai, i === 2 ? lightPress : idle, idle, 0.02);
+    }
+    // Advance through light1 into light2 and queue launcher via heavyPressed
+    const heavyPress = { ...idle, heavyPressed: true };
+    for (let i = 0; i < 30; i += 1) {
+      const inp = player.comboStep === 2 && player.attackElapsed > 0.05 ? heavyPress : idle;
+      stepCombat(player, ai, inp, idle, 0.02);
+      if (player.activeAttack === 'launcher') {
+        sawLauncher = true;
+        break;
+      }
+    }
+    expect(sawLauncher).toBe(true);
+
+    // Advance into launcher recovery and dash-cancel
+    for (let i = 0; i < 35; i += 1) {
+      const inRec = player.activeAttack === 'launcher' && player.isAttackInRecovery();
+      const inp = inRec ? { ...idle, dashPressed: true, moveX: -1 } : idle;
+      const res = stepCombat(player, ai, inp, idle, 0.02);
+      if (res.events.some((e) => e.type === 'dash_cancel')) {
+        sawDashCancel = true;
+        break;
+      }
+    }
+    expect(sawDashCancel).toBe(true);
+  });
+
+  it('awards counter-hit bonus damage when striking an opponent during attack windup', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.12;
+    ai.x = 0.12;
+    const idle = createEmptyInput();
+
+    // Baseline light1 damage
+    const baseRes = stepCombat(
+      player,
+      ai,
+      { ...idle, lightPressed: true },
+      idle,
+      0.02,
+    );
+    let baseDmg = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const r = i === 0 ? baseRes : stepCombat(player, ai, idle, idle, 0.02);
+      const hit = r.events.find((e) => e.type === 'hit' && e.attacker === 'player');
+      if (hit && hit.type === 'hit') {
+        baseDmg = hit.damage;
+        break;
+      }
+    }
+
+    // Counter-hit against AI winding up a heavy attack
+    player.resetForRound();
+    ai.resetForRound();
+    player.x = -0.12;
+    ai.x = 0.12;
+    let counterDmg = 0;
+    let gotCounterFlag = false;
+    stepCombat(
+      player,
+      ai,
+      { ...idle, lightPressed: true },
+      { ...idle, heavyPressed: true },
+      0.02,
+      0.6,
+    );
+    for (let i = 0; i < 12; i += 1) {
+      const r = stepCombat(player, ai, idle, idle, 0.02, 0.6);
+      const hit = r.events.find((e) => e.type === 'hit' && e.attacker === 'player');
+      if (hit && hit.type === 'hit') {
+        counterDmg = hit.damage;
+        gotCounterFlag = Boolean(hit.counter);
+        break;
+      }
+    }
+    expect(gotCounterFlag).toBe(true);
+    expect(counterDmg).toBeGreaterThan(baseDmg);
+  });
+
+  it('triggers Spark Clash on simultaneous heavy trade and resolves tug-of-war to winner', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.x = -0.12;
+    ai.x = 0.12;
+    const idle = createEmptyInput();
+    const clash: ClashState = {
+      active: false,
+      timer: 0,
+      duration: 1.15,
+      balance: 0,
+      x: 0,
+      z: 0,
+    };
+
+    let sawClashStart = false;
+    let clashWinner: string | null = null;
+    const heavy = { ...idle, heavyPressed: true };
+
+    // Both initiate heavy simultaneously with matching windup so both hit active phase together
+    for (let i = 0; i < 35; i += 1) {
+      const res = stepCombat(
+        player,
+        ai,
+        i === 0 ? heavy : idle,
+        i === 0 ? heavy : idle,
+        0.02,
+        ATTACK_SPECS.heavy.windup,
+        true,
+        { clash },
+      );
+      if (res.events.some((e) => e.type === 'clash_start')) {
+        sawClashStart = true;
+        break;
+      }
+    }
+    expect(sawClashStart).toBe(true);
+    expect(clash.active).toBe(true);
+
+    // Player mashes clash taps to win tug-of-war
+    for (let i = 0; i < 20; i += 1) {
+      const res = stepCombat(player, ai, idle, idle, 0.02, undefined, true, {
+        clash,
+        playerClashTap: true,
+        aiClashTap: false,
+      });
+      const resolved = res.events.find((e) => e.type === 'clash_resolve');
+      if (resolved && resolved.type === 'clash_resolve') {
+        clashWinner = resolved.winner;
+        break;
+      }
+    }
+    expect(clashWinner).toBe('player');
+    expect(clash.active).toBe(false);
+  });
+
+  it('handles Storm Deck shock pylons, Prism Nexus orb pickups, and shrinking Sudden Death radius', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    const idle = createEmptyInput();
+
+    // 1. Charged pylon shocks fighter knocked into effective boundary at angle 0 (+X)
+    player.x = 0.36;
+    player.z = 0;
+    player.applyHitstun(0.4, 1.4, 0, 'ai');
+    const hpBefore = player.hp;
+    const shockRes = stepCombat(player, ai, idle, idle, 0.05, undefined, true, {
+      effectiveRadius: 0.50,
+      chargedPylonAngles: [0],
+    });
+    expect(shockRes.events.some((e) => e.type === 'shock_pylon' && e.fighter === 'player')).toBe(true);
+    expect(player.hp).toBeLessThan(hpBefore);
+
+    // 2. Sudden Death clamping keeps fighters inside shrunk effectiveRadius
+    player.resetForRound();
+    ai.resetForRound();
+    player.x = 0.55;
+    ai.x = -0.55;
+    stepCombat(player, ai, idle, idle, 0.02, undefined, true, {
+      effectiveRadius: 0.38,
+    });
+    expect(Math.hypot(player.x, player.z)).toBeLessThanOrEqual(0.38 - player.radius + 0.01);
+    expect(Math.hypot(ai.x, ai.z)).toBeLessThanOrEqual(0.38 - ai.radius + 0.01);
+
+    // 3. Prism Nexus orb pickup grants +35 special and +8 HP for shield orb
+    player.resetForRound();
+    player.x = 0;
+    player.z = 0;
+    player.hp = 60;
+    player.special = 10;
+    const orbs: ArenaOrb[] = [
+      { id: 1, x: 0.05, z: 0, kind: 'shield', age: 0, ttl: 10 },
+    ];
+    const orbRes = stepCombat(player, ai, idle, idle, 0.02, undefined, true, {
+      arenaOrbs: orbs,
+    });
+    expect(orbRes.events.some((e) => e.type === 'orb_pickup' && e.kind === 'shield')).toBe(true);
+    expect(player.special).toBe(45);
+    expect(player.hp).toBe(68);
+    expect(orbs.length).toBe(0);
+  });
+
+  it('supports Chrono-Titan 2-phase boss armor mitigation, armor break, and Phase 2 enrage', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const boss = new Fighter('ai', 'chrono-titan');
+    expect(boss.isBoss).toBe(true);
+    expect(boss.bossArmor).toBe(40);
+    expect(boss.bossPhase).toBe(1);
+
+    player.x = -0.12;
+    boss.x = 0.12;
+    const idle = createEmptyInput();
+    let sawArmorBreak = false;
+    let sawPhase2 = false;
+
+    // Repeated heavy strikes shatter core armor
+    for (let i = 0; i < 8; i += 1) {
+      player.state = 'idle';
+      player.activeAttack = null;
+      player.stamina = MAX_STAMINA;
+      boss.state = 'idle';
+      boss.x = 0.12;
+      player.x = -0.12;
+      stepCombat(player, boss, { ...idle, heavyPressed: true }, idle, 0.02);
+      for (let t = 0; t < 35; t += 1) {
+        const res = stepCombat(player, boss, idle, idle, 0.02);
+        if (res.events.some((e) => e.type === 'boss_armor_break')) sawArmorBreak = true;
+        if (res.events.some((e) => e.type === 'boss_phase2')) sawPhase2 = true;
+      }
+      if (sawArmorBreak) break;
+    }
+    expect(sawArmorBreak).toBe(true);
+    expect(boss.bossArmor).toBe(0);
+
+    // Push boss below 50% HP to trigger Phase 2 Enrage + armor recharge
+    boss.hp = boss.maxHp * 0.5 + 5;
+    player.state = 'idle';
+    player.activeAttack = null;
+    player.stamina = MAX_STAMINA;
+    boss.state = 'idle';
+    boss.x = 0.12;
+    player.x = -0.12;
+    stepCombat(player, boss, { ...idle, heavyPressed: true }, idle, 0.02);
+    for (let t = 0; t < 35; t += 1) {
+      const res = stepCombat(player, boss, idle, idle, 0.02);
+      if (res.events.some((e) => e.type === 'boss_phase2')) sawPhase2 = true;
+    }
+    expect(sawPhase2).toBe(true);
+    expect(boss.bossPhase).toBe(2);
+    expect(boss.bossArmor).toBeGreaterThan(0);
+    expect(boss.overdriveActive).toBe(true);
+  });
+
+  it('builds Survival perk modifiers, picks unique perks, and computes MatchGrade S/A/B/C', () => {
+    const picked = pickRandomPerks(['chain-lightning'], 3, 42);
+    expect(picked.length).toBe(3);
+    expect(picked.every((p) => p.key !== 'chain-lightning')).toBe(true);
+
+    const mods = buildModifiersFromPerks(['wide-parry', 'titan-plating', 'glass-cannon', 'double-dash']);
+    expect(mods.parryWindowBonus).toBeCloseTo(0.1, 3);
+    expect(mods.maxHpBonus).toBe(25);
+    expect(mods.damageMult).toBeCloseTo(1.3, 3);
+    expect(mods.dashCooldownMult).toBeCloseTo(0.55, 3);
+
+    const sStats = createEmptyMatchStats('duel');
+    sStats.won = true;
+    sStats.damageDealt = 200;
+    sStats.damageTaken = 30;
+    sStats.maxCombo = 5;
+    sStats.parries = 2;
+    sStats.counterHits = 2;
+    expect(computeMatchGrade(sStats)).toBe('S');
+
+    const cStats = createEmptyMatchStats('duel');
+    cStats.won = false;
+    cStats.damageDealt = 20;
+    cStats.damageTaken = 180;
+    expect(computeMatchGrade(cStats)).toBe('C');
+  });
+
+  it('supports custom gamepad button remapping and dual-gamepad P2 polling', () => {
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    const makeDualPad = (index: number, id: string, pressedBtns: number[], axisX = 0): Gamepad =>
+      ({
+        index,
+        id,
+        mapping: 'standard',
+        connected: true,
+        timestamp: 200,
+        axes: [axisX, 0, 0, 0],
+        buttons: Array.from({ length: 16 }, (_, i) => ({
+          pressed: pressedBtns.includes(i),
+          touched: pressedBtns.includes(i),
+          value: pressedBtns.includes(i) ? 1 : 0,
+        })),
+        vibrationActuator: undefined,
+      }) as unknown as Gamepad;
+
+    const orig = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    try {
+      // Rebind Light Attack from B0 to B2
+      manager.setBinding('light', 2);
+      expect(manager.getBindings().light).toBe(2);
+
+      pads = [makeDualPad(0, 'P1 Pad', [2], 0.8), makeDualPad(1, 'P2 Pad', [0], -0.9)];
+      const res = manager.poll(0.016, identity, identity, false, false, null, true);
+      expect(res.fighterInput.lightPressed).toBe(true);
+      expect(res.player2GamepadConnected).toBe(true);
+      expect(res.player2Input.lightPressed).toBe(true);
+      expect(res.player2Input.moveX).toBeLessThan(-0.5);
+
+      // Reset restores B0 as Light
+      const defaults = manager.resetBindings();
+      expect(defaults.light).toBe(0);
+    } finally {
+      if (orig) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', orig);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      manager.dispose();
+    }
+  });
+});
+
