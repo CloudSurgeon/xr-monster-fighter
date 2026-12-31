@@ -18,6 +18,7 @@ export interface CombatStepOptions {
   hazards?: SpecialHazard[];
   aiHeavyWindupOverride?: number;
   combatEnabled?: boolean;
+  autoMeter?: boolean;
 }
 
 export interface CombatStepResult {
@@ -101,11 +102,19 @@ export function stepCombat(
       maxHitStop = Math.max(maxHitStop, hsHaz);
     }
 
-    // Training Dojo: smoothly recover HP after 2.4s without taking damage
+    // Training / Practice Mode: auto-recover HP after 2.4s, optional rapid stamina & special refill
     if (mode === 'training') {
       for (const f of [player, ai]) {
         if (f.timeSinceDamaged > 2.4 && f.hp < f.maxHp) {
           f.hp = Math.min(f.maxHp, f.hp + 26 * dt);
+        }
+      }
+      if (options?.autoMeter) {
+        if (player.staminaRegenDelay <= 0.18 && player.state !== 'guard_broken') {
+          player.stamina = Math.min(player.maxStamina, player.stamina + 65 * dt);
+        }
+        if (player.state !== 'special_attack') {
+          player.special = Math.min(player.maxSpecial, player.special + 80 * dt);
         }
       }
     }

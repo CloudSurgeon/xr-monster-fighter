@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyRadialDeadzone } from '../../input/InputManager';
+import { Quaternion } from 'three';
+import { InputManager, applyRadialDeadzone } from '../../input/InputManager';
 import { clampArenaScale } from '../../scene/Arena';
 import { Fighter } from '../Fighter';
 import { collectActiveDangerZones, stepCombat } from '../CombatSystem';
@@ -367,5 +368,137 @@ describe('AI Opponent aggression scaling', () => {
     expect(brain.getHeavyWindupForRound(1)).toBe(0.52);
     expect(brain.getHeavyWindupForRound(2)).toBe(0.45);
     expect(brain.getHeavyWindupForRound(3)).toBe(0.40);
+  });
+});
+
+describe('Practice Mode dummies & auto-meter', () => {
+  it('holds continuous guard in block dummy mode and fires light combos in light_combos mode', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    const brain = new AIOpponent();
+    player.x = -0.15;
+    ai.x = 0.15;
+
+    // 'block' dummy continuously holds guard so heavy attacks can drill Guard Break
+    const blockInput = brain.thinkTraining(ai, player, 'block', 0.02);
+    expect(blockInput.blockHeld).toBe(true);
+    expect(blockInput.lightPressed).toBe(false);
+
+    // Run until parry window expires then verify player heavy guard-breaks the blocking dummy
+    const idle = createEmptyInput();
+    stepCombat(player, ai, idle, blockInput, 0.02, undefined, true, { mode: 'training' });
+    ai.parryWindowTimer = 0;
+    stepCombat(player, ai, { ...idle, heavyPressed: true }, blockInput, 0.02, undefined, true, {
+      mode: 'training',
+    });
+    let broke = false;
+    for (let i = 0; i < 32; i += 1) {
+      const res = stepCombat(player, ai, idle, blockInput, 0.02, undefined, true, { mode: 'training' });
+      if (res.events.some((e) => e.type === 'guard_break' && e.defender === 'ai')) {
+        broke = true;
+        break;
+      }
+    }
+    expect(broke).toBe(true);
+
+    // 'light_combos' dummy initiates light attacks once timer elapses
+    ai.resetForRound();
+    ai.x = 0.15;
+    brain.reset();
+    let firedLight = false;
+    for (let i = 0; i < 80; i += 1) {
+      const inp = brain.thinkTraining(ai, player, 'light_combos', 0.02);
+      if (inp.lightPressed) {
+        firedLight = true;
+        break;
+      }
+    }
+    expect(firedLight).toBe(true);
+  });
+
+  it('automatically refills stamina and special meter when autoMeter is enabled', () => {
+    const player = new Fighter('player', 'volt-lynx');
+    const ai = new Fighter('ai', 'magma-rex');
+    player.stamina = 10;
+    player.special = 0;
+    const idle = createEmptyInput();
+
+    for (let i = 0; i < 80; i += 1) {
+      stepCombat(player, ai, idle, idle, 0.02, undefined, true, {
+        mode: 'training',
+        autoMeter: true,
+      });
+    }
+
+    expect(player.stamina).toBe(player.maxStamina);
+    expect(player.special).toBe(player.maxSpecial);
+  });
+});
+
+describe('InputManager configurable deadzone & gamepad diagnostics', () => {
+  it('clamps deadzone to [0.05, 0.35], captures diagnostics, and suspends gameplay cleanly', () => {
+    const manager = new InputManager();
+    expect(manager.setDeadzone(0.01)).toBe(0.05);
+    expect(manager.setDeadzone(0.9)).toBe(0.35);
+    expect(manager.setDeadzone(0.22)).toBe(0.22);
+
+    const origDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const fakePad = {
+      index: 0,
+      id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+      mapping: 'standard',
+      connected: true,
+      timestamp: 1234,
+      axes: [0.18, 0, 0.65, -0.5],
+      buttons: Array.from({ length: 16 }, (_, idx) => ({
+        pressed: idx === 0 || idx === 6,
+        touched: idx === 0 || idx === 6,
+        value: idx === 0 ? 1 : idx === 6 ? 0.72 : 0,
+      })),
+      vibrationActuator: {
+        type: 'dual-rumble',
+        playEffect: () => Promise.resolve('complete'),
+      },
+    } as unknown as Gamepad;
+
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [fakePad],
+    });
+
+    try {
+      const identity = new Quaternion();
+      // With deadzone 0.22, raw left stick X=0.18 filters to 0, while raw diagnostics retain 0.18
+      const pollSuspended = manager.poll(0.016, identity, identity, false, true);
+      expect(pollSuspended.fighterInput.lightPressed).toBe(false);
+      expect(pollSuspended.fighterInput.moveX).toBe(0);
+      expect(pollSuspended.gamepadConnected).toBe(true);
+
+      const diag = manager.getDiagnostics();
+      expect(diag.connected).toBe(true);
+      expect(diag.deadzone).toBe(0.22);
+      expect(diag.hasVibration).toBe(true);
+      expect(diag.leftStickRaw.x).toBeCloseTo(0.18, 3);
+      expect(diag.leftStickOut.x).toBe(0);
+      expect(diag.rightStickOut.x).toBeGreaterThan(0.5);
+      expect(diag.buttons[0].pressed).toBe(true);
+      expect(diag.buttons[6].value).toBeCloseTo(0.72, 2);
+
+      // Telemetry reflects active mapped buttons
+      const tel = manager.getHudInputTelemetry(true);
+      expect(tel.enabled).toBe(true);
+      expect(tel.activeLabels).toContain('A:LIGHT');
+      expect(tel.activeLabels).toContain('L2');
+
+      // Test rumble helper invokes vibrationActuator cleanly
+      expect(manager.testRumble('light')).toBe(true);
+    } finally {
+      if (origDescriptor) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origDescriptor);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      manager.dispose();
+    }
   });
 });

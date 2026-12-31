@@ -70,6 +70,8 @@ export class AIOpponent {
   private reactedToAttack = false;
   private seed = 1337;
 
+  private dojoComboRemaining = 0;
+
   public reset(): void {
     this.intent = 'circle';
     this.intentTimer = 0.55;
@@ -77,6 +79,7 @@ export class AIOpponent {
     this.lightHitsQueued = 0;
     this.lightTapCooldown = 0;
     this.dojoAttackTimer = 0.9;
+    this.dojoComboRemaining = 0;
     this.reactedToAttack = false;
   }
 
@@ -107,13 +110,48 @@ export class AIOpponent {
       return this.think(ai, player, 1, dt, 0.9);
     }
 
-    // 'heavy_telegraphs': approaches into range and fires telegraphed heavy slams every ~1.4s
     const dx = player.x - ai.x;
     const dz = player.z - ai.z;
     const dist = Math.hypot(dx, dz);
     const toPlayerX = dist > 1e-5 ? dx / dist : -1;
     const toPlayerZ = dist > 1e-5 ? dz / dist : 0;
 
+    if (behavior === 'block') {
+      if (dist > 0.34) {
+        input.moveX = toPlayerX;
+        input.moveZ = toPlayerZ;
+      }
+      // Continuous guard (parryWindowTimer expires cleanly so heavy attacks test Guard Break)
+      input.blockHeld = true;
+      return input;
+    }
+
+    if (behavior === 'light_combos') {
+      if (dist > 0.34) {
+        input.moveX = toPlayerX;
+        input.moveZ = toPlayerZ;
+        return input;
+      }
+      this.lightTapCooldown = Math.max(0, this.lightTapCooldown - dt);
+      if (this.dojoComboRemaining > 0) {
+        if (this.lightTapCooldown <= 0) {
+          input.lightPressed = true;
+          this.dojoComboRemaining -= 1;
+          this.lightTapCooldown = 0.16;
+        }
+        return input;
+      }
+      this.dojoAttackTimer -= dt;
+      if (this.dojoAttackTimer <= 0 && ai.canAct() && ai.stamina >= 22) {
+        input.lightPressed = true;
+        this.dojoComboRemaining = 1; // 2-hit light combo chain
+        this.lightTapCooldown = 0.16;
+        this.dojoAttackTimer = 1.35;
+      }
+      return input;
+    }
+
+    // 'heavy_telegraphs': approaches into range and fires telegraphed heavy slams every ~1.45s
     if (dist > 0.36) {
       input.moveX = toPlayerX;
       input.moveZ = toPlayerZ;

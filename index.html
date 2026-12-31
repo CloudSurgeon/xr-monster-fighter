@@ -8,7 +8,7 @@
     />
     <meta
       name="description"
-      content="Mixed-reality monster fighting game built with Vite, TypeScript, and Three.js for optical see-through Android XR glasses (XREAL AURA) with WebXR hit-test placement, 4 Fresnel-shaded fighters, Arcade Ladder, Parry Dojo, and adaptive synth audio."
+      content="Mixed-reality monster fighting game built with Vite, TypeScript, and Three.js for optical see-through Android XR glasses (XREAL AURA) with WebXR hit-test placement, 4 Fresnel-shaded fighters, Arcade Ladder, Practice Mode, Controller Tester, and adaptive synth audio."
     />
     <link
       rel="icon"
@@ -31,6 +31,7 @@
       <div class="xr-overlay-bar">
         <button id="xr-place-btn" class="hud-btn hud-btn-ghost" type="button">Place</button>
         <button id="xr-scale-btn" class="hud-btn hud-btn-ghost" type="button">Scale +</button>
+        <button id="xr-inputs-btn" class="hud-btn hud-btn-ghost" type="button">Inputs</button>
         <button id="xr-recenter-btn" class="hud-btn hud-btn-ghost" type="button">Recenter</button>
         <button id="xr-exit-btn" class="hud-btn hud-btn-danger" type="button">Exit AR</button>
       </div>
@@ -41,17 +42,17 @@
       <!-- Top bar during active match -->
       <header id="match-toolbar" class="match-toolbar" hidden>
         <div class="toolbar-left">
-          <span id="gamepad-indicator" class="status-chip">
+          <button
+            id="gamepad-indicator"
+            class="status-chip status-chip-btn"
+            type="button"
+            title="Open Controller Tester (T)"
+          >
             <span class="status-dot" aria-hidden="true"></span>
-            <span id="gamepad-text">No Gamepad · Keyboard</span>
-          </span>
+            <span id="gamepad-text">No Gamepad</span>
+            <span class="chip-tag">Test <kbd>T</kbd></span>
+          </button>
           <span id="mode-badge" class="mode-badge">DUEL</span>
-          <button id="dojo-dummy-btn" class="hud-btn hud-btn-ghost" type="button" hidden>
-            Dummy: Heavy <kbd>C</kbd>
-          </button>
-          <button id="dojo-special-btn" class="hud-btn hud-btn-ghost" type="button" hidden>
-            +Special
-          </button>
         </div>
         <div class="toolbar-actions">
           <button id="toolbar-place-btn" class="hud-btn hud-btn-ghost" type="button">
@@ -81,8 +82,63 @@
         </div>
       </header>
 
+      <!-- Left-side Practice Mode Panel (leaves center 3D arena clear) -->
+      <aside id="practice-panel" class="practice-panel" hidden aria-label="Practice Mode Controls">
+        <div class="practice-head">
+          <span class="practice-title">PRACTICE LAB</span>
+          <button id="practice-reset-checks-btn" class="mini-link-btn" type="button">Clear</button>
+        </div>
+        <div class="practice-controls">
+          <button id="practice-dummy-btn" class="hud-btn hud-btn-ghost practice-btn" type="button">
+            Dummy: Stand <kbd>C</kbd>
+          </button>
+          <button id="practice-opp-btn" class="hud-btn hud-btn-ghost practice-btn" type="button">
+            Opp: Magma-Rex <kbd>O</kbd>
+          </button>
+          <button id="practice-meter-btn" class="hud-btn hud-btn-ghost practice-btn" type="button">
+            Meter: Auto <kbd>I</kbd>
+          </button>
+          <div class="practice-row-2">
+            <button id="practice-reset-pos-btn" class="hud-btn hud-btn-ghost" type="button">
+              Reset <kbd>Bksp</kbd>
+            </button>
+            <button id="practice-special-btn" class="hud-btn hud-btn-ghost" type="button">
+              +Special
+            </button>
+          </div>
+        </div>
+
+        <div class="practice-section">
+          <div class="practice-subhead">
+            <span>MOVE CHECKLIST</span>
+            <span id="practice-progress" class="practice-progress">0/8</span>
+          </div>
+          <ul id="practice-checklist" class="practice-checklist">
+            <li data-check="moved">Move / Strafe</li>
+            <li data-check="lightCombo3">3-Hit Light Combo</li>
+            <li data-check="heavyHit">Heavy Slam Hit</li>
+            <li data-check="guardBreak">Guard Break</li>
+            <li data-check="dash">Dash / Dodge</li>
+            <li data-check="parry">Timed Parry</li>
+            <li data-check="special">Signature Special</li>
+            <li data-check="wallSplat">Wall Splat</li>
+          </ul>
+        </div>
+
+        <div class="practice-section">
+          <span class="practice-subhead">INPUT TAPE</span>
+          <div id="practice-input-tape" class="practice-input-tape">
+            <span class="tape-empty">Press any move…</span>
+          </div>
+        </div>
+      </aside>
+
       <!-- Clean Launch Title (top + compact bottom dock keeping center 3D arena unobstructed) -->
       <section id="title-overlay" class="title-overlay" aria-label="Game Start">
+        <button id="title-controller-btn" class="hud-btn hud-btn-ghost title-corner-btn" type="button">
+          Controller Test <kbd>T</kbd>
+        </button>
+
         <div class="title-header">
           <h1 class="game-title">AURA ARENA</h1>
           <p class="game-subtitle">
@@ -100,7 +156,7 @@
               Arcade Ladder
             </button>
             <button id="mode-training-btn" class="seg-btn" type="button" data-mode="training">
-              Parry Dojo
+              Practice Mode
             </button>
           </div>
 
@@ -183,6 +239,9 @@
         </div>
       </aside>
 
+      <!-- Interactive Controller Tester Overlay -->
+      <div id="controller-tester-modal" class="controller-modal" hidden></div>
+
       <!-- Match-end floating action prompt -->
       <div id="match-end-actions" class="match-end-actions" hidden>
         <p id="match-end-label" class="match-end-label">MATCH COMPLETE</p>
@@ -224,7 +283,8 @@
               <span><kbd>Space</kbd> Dash</span>
               <span><kbd>L</kbd> Block/Parry</span>
               <span><kbd>U</kbd> Special</span>
-              <span><kbd>P</kbd> Place/Scale</span>
+              <span><kbd>P</kbd> Place</span>
+              <span><kbd>T</kbd> Pad Test</span>
               <span><kbd>R</kbd> Recenter</span>
               <span><kbd>N</kbd> Music</span>
               <span><kbd>M</kbd> SFX</span>

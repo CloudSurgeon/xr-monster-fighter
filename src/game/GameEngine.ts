@@ -8,7 +8,7 @@ import { SpatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { AdaptiveMusicEngine } from '../audio/AdaptiveMusicEngine';
 import { InputManager } from '../input/InputManager';
 import { FloatingHud } from '../ui/FloatingHud';
-import { MONSTER_ROSTER, getArcadeOpponents } from './roster';
+import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from './roster';
 import type { MonsterKey } from './roster';
 import { Fighter } from './Fighter';
 import { collectActiveDangerZones, stepCombat } from './CombatSystem';
@@ -19,12 +19,17 @@ import {
   ROUNDS_TO_WIN,
   ROUND_DURATION,
   createEmptyInput,
+  createEmptyPracticeChecklist,
 } from './types';
 import type {
   CombatEvent,
   DojoStats,
   GameMode,
+  GamepadDiagnosticsSnapshot,
   MatchPhase,
+  ParryTimingKind,
+  PracticeChecklist,
+  PracticeInputLogEntry,
   RoundBannerState,
   SpecialHazard,
   TrainingDummyBehavior,
@@ -52,7 +57,14 @@ export interface HudSnapshot {
   musicMuted: boolean;
   gamepadConnected: boolean;
   gamepadLabel: string;
+  controllerTesterOpen: boolean;
+  hudInputTelemetryEnabled: boolean;
+  deadzone: number;
   dojoDummyBehavior: TrainingDummyBehavior;
+  practiceAutoMeter: boolean;
+  practiceChecklist: PracticeChecklist;
+  practiceRecentInputs: PracticeInputLogEntry[];
+  practiceLastTiming: ParryTimingKind | null;
   parryStreak: number;
   maxCombo: number;
 }
@@ -61,9 +73,16 @@ export interface GameEngineCallbacks {
   onStateChange?: (snapshot: HudSnapshot) => void;
   onXRSessionChange?: (active: boolean, hasDomOverlay: boolean) => void;
   onNotice?: (message: string) => void;
+  onDiagnostics?: (diag: GamepadDiagnosticsSnapshot) => void;
 }
 
-const DUMMY_ORDER: TrainingDummyBehavior[] = ['heavy_telegraphs', 'sparring', 'passive'];
+const DUMMY_ORDER: TrainingDummyBehavior[] = [
+  'passive',
+  'block',
+  'heavy_telegraphs',
+  'light_combos',
+  'sparring',
+];
 
 export class GameEngine {
   private readonly container: HTMLElement;
@@ -97,8 +116,14 @@ export class GameEngine {
     parryStreak: 0,
     maxCombo: 0,
     lastTiming: null,
-    dummyBehavior: 'heavy_telegraphs',
+    dummyBehavior: 'passive',
+    autoMeter: true,
+    checklist: createEmptyPracticeChecklist(),
+    recentInputs: [],
   };
+  private nextInputLogId = 1;
+  private controllerTesterOpen = false;
+  private hudInputTelemetryEnabled = false;
 
   private readonly hazards: SpecialHazard[] = [];
 
@@ -257,6 +282,7 @@ export class GameEngine {
       placementActive: status.active,
       placementScale: status.scale,
       placementHitLocked: status.hasValidHit,
+      hudInputTelemetry: this.inputManager.getHudInputTelemetry(this.hudInputTelemetryEnabled),
     };
   }
 
@@ -288,7 +314,6 @@ export class GameEngine {
     this.playerMonsterKey = key;
     this.player.setMonster(key);
 
-    // Choose a distinct opponent automatically in Quick Duel / Dojo
     this.arcadeOpponents = getArcadeOpponents(key);
     if (this.aiMonsterKey === key) {
       this.aiMonsterKey = this.arcadeOpponents[0];
@@ -325,7 +350,52 @@ export class GameEngine {
   public cycleDojoDummy(): void {
     const idx = DUMMY_ORDER.indexOf(this.dojoStats.dummyBehavior);
     this.dojoStats.dummyBehavior = DUMMY_ORDER[(idx + 1) % DUMMY_ORDER.length];
-    this.callbacks.onNotice?.(`Dojo Dummy: ${this.formatDummyLabel(this.dojoStats.dummyBehavior)}`);
+    this.callbacks.onNotice?.(`Dummy: ${this.formatDummyLabel(this.dojoStats.dummyBehavior)}`);
+    this.emitSnapshot();
+  }
+
+  public cyclePracticeOpponent(): void {
+    if (this.mode !== 'training') return;
+    this.ensureAudioUnlocked();
+    const candidates = MONSTER_LIST.map((m) => m.key).filter((k) => k !== this.playerMonsterKey);
+    const idx = candidates.indexOf(this.aiMonsterKey);
+    this.aiMonsterKey = candidates[(idx + 1) % candidates.length];
+    this.ai.setMonster(this.aiMonsterKey);
+    this.swapMonsterRigs();
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+    this.audio.play(MONSTER_ROSTER[this.aiMonsterKey].heavyFootstep ? 'roarAI' : 'roarPlayer', 'ai', 0.55);
+    this.vfx.spawnShockwave(this.ai.x, 0.03, this.ai.z, MONSTER_ROSTER[this.aiMonsterKey].palette.rimHex, 0.3, 1.8, 0.34);
+    this.callbacks.onNotice?.(`Opponent: ${MONSTER_ROSTER[this.aiMonsterKey].name}`);
+    this.emitSnapshot();
+  }
+
+  public togglePracticeAutoMeter(): void {
+    this.dojoStats.autoMeter = !this.dojoStats.autoMeter;
+    this.callbacks.onNotice?.(`Practice Meter: ${this.dojoStats.autoMeter ? 'Auto-Refill' : 'Normal'}`);
+    this.emitSnapshot();
+  }
+
+  public resetPracticePositions(): void {
+    this.hazards.length = 0;
+    this.arena.setDangerZones([]);
+    this.player.resetForRound();
+    this.ai.resetForRound();
+    this.aiBrain.reset();
+    if (this.dojoStats.autoMeter) {
+      this.player.special = this.player.maxSpecial;
+    }
+    this.floatingHud.resetTrails(this.player.maxHp, this.ai.maxHp);
+    this.vfx.spawnCallout('RESET', 0, 0.36, 0, '#84ffcf', 0.6);
+    this.audio.play('recenter', 'arena', 0.52);
+    this.emitSnapshot();
+  }
+
+  public resetPracticeChecklist(): void {
+    this.dojoStats.checklist = createEmptyPracticeChecklist();
+    this.dojoStats.parryStreak = 0;
+    this.dojoStats.maxCombo = 0;
+    this.dojoStats.lastTiming = null;
+    this.dojoStats.recentInputs = [];
     this.emitSnapshot();
   }
 
@@ -337,10 +407,50 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  public setControllerTesterOpen(open: boolean): void {
+    this.controllerTesterOpen = open;
+    if (open) {
+      this.placement.cancelPlacement();
+      this.inputManager.consumeBuffers();
+      this.callbacks.onDiagnostics?.(this.inputManager.getDiagnostics());
+    }
+    this.emitSnapshot();
+  }
+
+  public toggleControllerTester(): boolean {
+    this.setControllerTesterOpen(!this.controllerTesterOpen);
+    return this.controllerTesterOpen;
+  }
+
+  public setDeadzone(value: number): number {
+    const next = this.inputManager.setDeadzone(value);
+    this.emitSnapshot();
+    return next;
+  }
+
+  public getDeadzone(): number {
+    return this.inputManager.getDeadzone();
+  }
+
+  public testRumble(pattern: 'light' | 'heavy' | 'sweep'): boolean {
+    return this.inputManager.testRumble(pattern);
+  }
+
+  public setHudInputTelemetry(enabled: boolean): void {
+    this.hudInputTelemetryEnabled = enabled;
+    this.emitSnapshot();
+  }
+
+  public getGamepadDiagnostics(): GamepadDiagnosticsSnapshot {
+    return this.inputManager.getDiagnostics();
+  }
+
   private formatDummyLabel(b: TrainingDummyBehavior): string {
-    if (b === 'heavy_telegraphs') return 'Heavy Telegraphs';
-    if (b === 'sparring') return 'Sparring AI';
-    return 'Passive Lab';
+    if (b === 'passive') return 'Stand';
+    if (b === 'block') return 'Guard';
+    if (b === 'heavy_telegraphs') return 'Heavy Slams';
+    if (b === 'light_combos') return 'Light Combos';
+    return 'Sparring AI';
   }
 
   public async checkXRSupport(): Promise<boolean> {
@@ -443,6 +553,8 @@ export class GameEngine {
     this.dojoStats.parryStreak = 0;
     this.dojoStats.maxCombo = 0;
     this.dojoStats.lastTiming = null;
+    this.dojoStats.checklist = createEmptyPracticeChecklist();
+    this.dojoStats.recentInputs = [];
 
     if (this.mode === 'arcade') {
       this.arcadeStage = 1;
@@ -461,7 +573,7 @@ export class GameEngine {
     if (this.mode === 'training') {
       this.phase = 'fighting';
       this.roundTimeLeft = ROUND_DURATION;
-      this.setBanner('PARRY DOJO', '#28ff9c', 1.4);
+      this.setBanner('PRACTICE MODE', '#28ff9c', 1.2);
       this.audio.play('roundBell', 'arena', 0.6);
       this.music.setIntensity(0);
     } else {
@@ -609,7 +721,14 @@ export class GameEngine {
       musicMuted: this.music.isMuted(),
       gamepadConnected: gp.connected,
       gamepadLabel: gp.label,
+      controllerTesterOpen: this.controllerTesterOpen,
+      hudInputTelemetryEnabled: this.hudInputTelemetryEnabled,
+      deadzone: this.inputManager.getDeadzone(),
       dojoDummyBehavior: this.dojoStats.dummyBehavior,
+      practiceAutoMeter: this.dojoStats.autoMeter,
+      practiceChecklist: { ...this.dojoStats.checklist },
+      practiceRecentInputs: this.dojoStats.recentInputs.slice(),
+      practiceLastTiming: this.dojoStats.lastTiming,
       parryStreak: this.dojoStats.parryStreak,
       maxCombo: this.dojoStats.maxCombo,
     };
@@ -688,37 +807,53 @@ export class GameEngine {
       this.tmpCamQuat,
       this.tmpArenaQuat,
       this.placement.isActive(),
+      this.controllerTesterOpen,
     );
 
     if (pollResult.muteToggled) this.toggleMute();
     if (pollResult.musicMuteToggled) this.toggleMusicMute();
-    if (pollResult.placeModeToggled) this.togglePlacementMode();
-    if (pollResult.dummyCyclePressed && this.mode === 'training') this.cycleDojoDummy();
-
-    if (pollResult.scaleDelta !== 0) {
-      this.adjustScale(pollResult.scaleDelta);
-    }
-    if (pollResult.yawDelta !== 0) {
-      this.rotateArenaYaw(pollResult.yawDelta);
+    if (pollResult.testerTogglePressed) {
+      this.toggleControllerTester();
+    } else if (this.controllerTesterOpen && pollResult.cancelPressed) {
+      this.setControllerTesterOpen(false);
     }
 
-    if (this.placement.isActive()) {
-      if (pollResult.confirmPressed) {
-        this.confirmPlacement();
-      } else if (pollResult.cancelPressed) {
-        this.cancelPlacement();
-      }
+    if (this.controllerTesterOpen) {
+      this.callbacks.onDiagnostics?.(this.inputManager.getDiagnostics());
     } else {
-      if (pollResult.recenterRequested) {
-        this.recenterArena();
+      if (pollResult.placeModeToggled) this.togglePlacementMode();
+      if (this.mode === 'training' && this.phase === 'fighting') {
+        if (pollResult.dummyCyclePressed) this.cycleDojoDummy();
+        if (pollResult.opponentCyclePressed) this.cyclePracticeOpponent();
+        if (pollResult.autoMeterTogglePressed) this.togglePracticeAutoMeter();
+        if (pollResult.practiceResetPosPressed) this.resetPracticePositions();
       }
-      if (pollResult.restartRequested) {
-        this.restartMatch();
-      } else if (pollResult.startTapped) {
-        if (this.phase === 'title' || this.phase === 'match_end') {
-          this.restartMatch();
-        } else {
+
+      if (pollResult.scaleDelta !== 0) {
+        this.adjustScale(pollResult.scaleDelta);
+      }
+      if (pollResult.yawDelta !== 0) {
+        this.rotateArenaYaw(pollResult.yawDelta);
+      }
+
+      if (this.placement.isActive()) {
+        if (pollResult.confirmPressed) {
+          this.confirmPlacement();
+        } else if (pollResult.cancelPressed) {
+          this.cancelPlacement();
+        }
+      } else {
+        if (pollResult.recenterRequested) {
           this.recenterArena();
+        }
+        if (pollResult.restartRequested) {
+          this.restartMatch();
+        } else if (pollResult.startTapped) {
+          if (this.phase === 'title' || this.phase === 'match_end') {
+            this.restartMatch();
+          } else {
+            this.recenterArena();
+          }
         }
       }
     }
@@ -772,8 +907,8 @@ export class GameEngine {
       simDt *= 0.35;
     }
 
-    // Freeze fighter actions while user is repositioning the arena
-    const pauseFight = this.placement.isActive();
+    // Freeze fighter actions while placing arena or inspecting controller diagnostics
+    const pauseFight = this.placement.isActive() || this.controllerTesterOpen;
 
     if (this.phase === 'title') {
       const idleInput = createEmptyInput();
@@ -798,6 +933,24 @@ export class GameEngine {
       if (!pauseFight) {
         if (this.mode !== 'training') {
           this.roundTimeLeft = Math.max(0, this.roundTimeLeft - simDt);
+        } else {
+          // Record Practice Mode input tape & movement checklist
+          if (pollResult.triggeredInputs.length > 0) {
+            for (const item of pollResult.triggeredInputs) {
+              this.dojoStats.recentInputs.unshift({
+                id: this.nextInputLogId++,
+                label: item.label,
+                source: item.source,
+                accent: item.accent,
+              });
+            }
+            if (this.dojoStats.recentInputs.length > 6) {
+              this.dojoStats.recentInputs.length = 6;
+            }
+          }
+          if (Math.hypot(pollResult.fighterInput.moveX, pollResult.fighterInput.moveZ) > 0.25) {
+            this.dojoStats.checklist.moved = true;
+          }
         }
 
         const stageMult = this.mode === 'arcade' ? 0.90 + (this.arcadeStage - 1) * 0.14 : 1.0;
@@ -814,7 +967,7 @@ export class GameEngine {
           simDt,
           this.mode === 'training' ? 0.56 : this.aiBrain.getHeavyWindupForRound(this.roundNumber),
           true,
-          { mode: this.mode, hazards: this.hazards },
+          { mode: this.mode, hazards: this.hazards, autoMeter: this.dojoStats.autoMeter },
         );
 
         if (result.hitStop > 0) {
@@ -822,12 +975,15 @@ export class GameEngine {
         }
         this.handleCombatEvents(result.events);
 
-        // Update dojo max combo
-        if (this.mode === 'training' && this.player.comboCount > this.dojoStats.maxCombo) {
-          this.dojoStats.maxCombo = this.player.comboCount;
+        if (this.mode === 'training') {
+          if (this.player.comboCount > this.dojoStats.maxCombo) {
+            this.dojoStats.maxCombo = this.player.comboCount;
+          }
+          if (this.player.activeAttack === 'light3' || this.player.comboCount >= 3) {
+            this.dojoStats.checklist.lightCombo3 = true;
+          }
         }
 
-        // Timeout check (Duel / Arcade only)
         if (this.mode !== 'training' && this.phase === 'fighting' && this.roundTimeLeft <= 0) {
           if (this.player.hp >= this.ai.hp) {
             this.finishRound('player', 'TIME OVER');
@@ -971,6 +1127,7 @@ export class GameEngine {
           break;
         }
         case 'special_unleash': {
+          if (ev.attacker === 'player') this.dojoStats.checklist.special = true;
           const config = MONSTER_ROSTER[ev.monsterKey];
           const color = config.palette.rimHex;
           this.vfx.spawnShockwave(ev.x, 0.04, ev.z, color, 0.45, 4.4, 0.55);
@@ -1007,12 +1164,16 @@ export class GameEngine {
           break;
         }
         case 'dash': {
+          if (ev.fighter === 'player') this.dojoStats.checklist.dash = true;
           this.audio.play('dash', ev.fighter, 0.55);
           const dColor = (ev.fighter === 'player' ? this.player : this.ai).config.palette.coreHex;
           this.vfx.spawnShockwave(ev.x, 0.03, ev.z, dColor, 0.3, 1.3, 0.25);
           break;
         }
         case 'hit': {
+          if (ev.attacker === 'player' && ev.kind === 'heavy') {
+            this.dojoStats.checklist.heavyHit = true;
+          }
           const attackerColor = (ev.attacker === 'player' ? this.player : this.ai).config.palette.rimHex;
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, attackerColor, ev.heavy ? 18 : 10, ev.heavy ? 2.1 : 1.45);
           this.vfx.spawnShockwave(
@@ -1050,6 +1211,7 @@ export class GameEngine {
         case 'parry': {
           if (ev.defender === 'player') {
             this.dojoStats.parryStreak += 1;
+            this.dojoStats.checklist.parry = true;
           }
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xffe84d, 22, 2.25);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xfff59d, 0.35, 3.0, 0.40, Math.PI * 0.45);
@@ -1077,6 +1239,7 @@ export class GameEngine {
           break;
         }
         case 'guard_break': {
+          if (ev.attacker === 'player') this.dojoStats.checklist.guardBreak = true;
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xff5a36, 20, 2.2);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xff7038, 0.35, 2.9, 0.38, Math.PI * 0.3);
           this.vfx.spawnCallout('GUARD BREAK!', ev.x, 0.40, ev.z, '#ff6a38', 1.05);
@@ -1092,6 +1255,7 @@ export class GameEngine {
           break;
         }
         case 'wall_splat': {
+          if (ev.attacker === 'player') this.dojoStats.checklist.wallSplat = true;
           this.arena.triggerWallSplatArc(ev.angle);
           this.vfx.spawnSparks(ev.x, 0.16, ev.z, 0xffe44d, 18, 2.2);
           this.vfx.spawnShockwave(ev.x, 0.16, ev.z, 0xffe44d, 0.28, 2.2, 0.32, Math.PI * 0.5);

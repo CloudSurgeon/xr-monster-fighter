@@ -38,7 +38,12 @@ export type FighterId = 'player' | 'ai';
 
 export type GameMode = 'duel' | 'arcade' | 'training';
 
-export type TrainingDummyBehavior = 'heavy_telegraphs' | 'sparring' | 'passive';
+export type TrainingDummyBehavior =
+  | 'passive'
+  | 'block'
+  | 'heavy_telegraphs'
+  | 'light_combos'
+  | 'sparring';
 
 export type ParryTimingKind = 'perfect' | 'early' | 'late';
 
@@ -344,9 +349,84 @@ export interface RoundBannerState {
   timer: number;
 }
 
+export interface PracticeChecklist {
+  moved: boolean;
+  lightCombo3: boolean;
+  heavyHit: boolean;
+  guardBreak: boolean;
+  dash: boolean;
+  parry: boolean;
+  special: boolean;
+  wallSplat: boolean;
+}
+
+export function createEmptyPracticeChecklist(): PracticeChecklist {
+  return {
+    moved: false,
+    lightCombo3: false,
+    heavyHit: false,
+    guardBreak: false,
+    dash: false,
+    parry: false,
+    special: false,
+    wallSplat: false,
+  };
+}
+
+export interface PracticeInputLogEntry {
+  id: number;
+  label: string;
+  source: 'gamepad' | 'keyboard';
+  accent: string;
+}
+
 export interface DojoStats {
   parryStreak: number;
   maxCombo: number;
   lastTiming: ParryTimingKind | null;
   dummyBehavior: TrainingDummyBehavior;
+  autoMeter: boolean;
+  checklist: PracticeChecklist;
+  recentInputs: PracticeInputLogEntry[];
+}
+
+export interface GamepadButtonReading {
+  index: number;
+  pressed: boolean;
+  value: number;
+}
+
+export interface GamepadDeviceInfo {
+  index: number;
+  id: string;
+  mapping: string;
+  axesCount: number;
+  buttonsCount: number;
+  active: boolean;
+  hasVibration: boolean;
+}
+
+export interface GamepadDiagnosticsSnapshot {
+  connected: boolean;
+  activeIndex: number | null;
+  activeId: string;
+  mapping: string;
+  hasVibration: boolean;
+  deadzone: number;
+  devices: GamepadDeviceInfo[];
+  leftStickRaw: { x: number; y: number };
+  leftStickOut: { x: number; y: number };
+  rightStickRaw: { x: number; y: number };
+  rightStickOut: { x: number; y: number };
+  axes: number[];
+  buttons: GamepadButtonReading[];
+  activeKeys: string[];
+}
+
+export interface HudInputTelemetry {
+  enabled: boolean;
+  connected: boolean;
+  stickX: number;
+  stickY: number;
+  activeLabels: string[];
 }

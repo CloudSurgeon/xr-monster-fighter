@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { GAMEPAD_DEADZONE, INPUT_BUFFER_TIME, createEmptyInput } from '../game/types';
-import type { FighterInput } from '../game/types';
+import type {
+  FighterInput,
+  GamepadButtonReading,
+  GamepadDeviceInfo,
+  GamepadDiagnosticsSnapshot,
+  HudInputTelemetry,
+} from '../game/types';
 
 export interface DeadzoneVec2 {
   x: number;
@@ -22,6 +28,12 @@ export function applyRadialDeadzone(
   return { x: nx * scaled, y: ny * scaled };
 }
 
+export interface TriggeredInputItem {
+  label: string;
+  source: 'gamepad' | 'keyboard';
+  accent: string;
+}
+
 export interface InputPollResult {
   fighterInput: FighterInput;
   recenterRequested: boolean;
@@ -31,10 +43,15 @@ export interface InputPollResult {
   musicMuteToggled: boolean;
   placeModeToggled: boolean;
   dummyCyclePressed: boolean;
+  opponentCyclePressed: boolean;
+  autoMeterTogglePressed: boolean;
+  practiceResetPosPressed: boolean;
+  testerTogglePressed: boolean;
   scaleDelta: number;
   yawDelta: number;
   confirmPressed: boolean;
   cancelPressed: boolean;
+  triggeredInputs: TriggeredInputItem[];
   gamepadConnected: boolean;
   gamepadLabel: string;
 }
@@ -51,6 +68,73 @@ interface GamepadButtonSnapshot {
   l3: boolean;
 }
 
+const DEADZONE_STORAGE_KEY = 'aura-arena-deadzone';
+const MIN_DEADZONE = 0.05;
+const MAX_DEADZONE = 0.35;
+
+const TRACKED_KEY_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ['KeyW', 'W'],
+  ['KeyA', 'A'],
+  ['KeyS', 'S'],
+  ['KeyD', 'D'],
+  ['ArrowUp', '↑'],
+  ['ArrowDown', '↓'],
+  ['ArrowLeft', '←'],
+  ['ArrowRight', '→'],
+  ['KeyJ', 'J'],
+  ['KeyK', 'K'],
+  ['KeyL', 'L'],
+  ['Space', 'SPACE'],
+  ['KeyU', 'U'],
+  ['KeyP', 'P'],
+  ['KeyR', 'R'],
+  ['KeyN', 'N'],
+  ['KeyM', 'M'],
+  ['KeyC', 'C'],
+  ['KeyO', 'O'],
+  ['KeyI', 'I'],
+  ['KeyT', 'T'],
+  ['Backspace', 'BKSP'],
+];
+
+const GP_TELEMETRY_LABELS: ReadonlyArray<readonly [number, string]> = [
+  [0, 'A:LIGHT'],
+  [1, 'B:DASH'],
+  [2, 'X:HEAVY'],
+  [3, 'Y:SPEC'],
+  [4, 'L1:BLK'],
+  [5, 'R1:SPEC'],
+  [6, 'L2'],
+  [7, 'R2'],
+  [8, 'SEL'],
+  [9, 'START'],
+  [10, 'L3'],
+  [11, 'R3'],
+  [12, '↑'],
+  [13, '↓'],
+  [14, '←'],
+  [15, '→'],
+];
+
+function clampDeadzone(val: number): number {
+  if (!Number.isFinite(val)) return GAMEPAD_DEADZONE;
+  return Math.max(MIN_DEADZONE, Math.min(MAX_DEADZONE, Math.round(val * 100) / 100));
+}
+
+function loadStoredDeadzone(): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(DEADZONE_STORAGE_KEY);
+      if (raw !== null) {
+        return clampDeadzone(Number(raw));
+      }
+    }
+  } catch {
+    // Ignore storage access errors in private/headless contexts
+  }
+  return GAMEPAD_DEADZONE;
+}
+
 export class InputManager {
   private readonly keysDown: Set<string> = new Set();
   private readonly prevButtons: GamepadButtonSnapshot = {
@@ -65,6 +149,8 @@ export class InputManager {
     l3: false,
   };
 
+  private deadzone = loadStoredDeadzone();
+
   private keyLightQueued = false;
   private keyHeavyQueued = false;
   private keyDashQueued = false;
@@ -77,6 +163,10 @@ export class InputManager {
   private keyMusicMuteQueued = false;
   private keyPlaceQueued = false;
   private keyDummyCycleQueued = false;
+  private keyOpponentCycleQueued = false;
+  private keyAutoMeterToggleQueued = false;
+  private keyPracticeResetPosQueued = false;
+  private keyTesterToggleQueued = false;
   private keyScaleDownQueued = false;
   private keyScaleUpQueued = false;
 
@@ -94,6 +184,8 @@ export class InputManager {
   private gamepadLabel = 'No Gamepad';
   private gamepadConnected = false;
 
+  private lastDiagnostics: GamepadDiagnosticsSnapshot = this.buildEmptyDiagnostics();
+
   private readonly camForward = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
   private readonly arenaInvQuat = new THREE.Quaternion();
@@ -109,15 +201,36 @@ export class InputManager {
     this.onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
     this.onBlurBound = () => this.clearKeyboardState();
 
-    window.addEventListener('keydown', this.onKeyDownBound, { passive: false });
-    window.addEventListener('keyup', this.onKeyUpBound);
-    window.addEventListener('blur', this.onBlurBound);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.onKeyDownBound, { passive: false });
+      window.addEventListener('keyup', this.onKeyUpBound);
+      window.addEventListener('blur', this.onBlurBound);
+    }
   }
 
   public dispose(): void {
-    window.removeEventListener('keydown', this.onKeyDownBound);
-    window.removeEventListener('keyup', this.onKeyUpBound);
-    window.removeEventListener('blur', this.onBlurBound);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.onKeyDownBound);
+      window.removeEventListener('keyup', this.onKeyUpBound);
+      window.removeEventListener('blur', this.onBlurBound);
+    }
+  }
+
+  public getDeadzone(): number {
+    return this.deadzone;
+  }
+
+  public setDeadzone(value: number): number {
+    this.deadzone = clampDeadzone(value);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DEADZONE_STORAGE_KEY, String(this.deadzone));
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    this.lastDiagnostics.deadzone = this.deadzone;
+    return this.deadzone;
   }
 
   public getGamepadStatus(): { connected: boolean; label: string } {
@@ -127,8 +240,47 @@ export class InputManager {
     };
   }
 
+  public getDiagnostics(): GamepadDiagnosticsSnapshot {
+    return this.lastDiagnostics;
+  }
+
+  public getHudInputTelemetry(enabled: boolean): HudInputTelemetry {
+    if (!enabled) {
+      return {
+        enabled: false,
+        connected: this.gamepadConnected,
+        stickX: 0,
+        stickY: 0,
+        activeLabels: [],
+      };
+    }
+
+    const diag = this.lastDiagnostics;
+    const labels: string[] = [];
+    for (const [idx, label] of GP_TELEMETRY_LABELS) {
+      const btn = diag.buttons[idx];
+      if (btn && (btn.pressed || btn.value > 0.35)) {
+        labels.push(label);
+      }
+    }
+    if (!this.gamepadConnected || labels.length === 0) {
+      for (const k of diag.activeKeys) {
+        if (labels.length >= 6) break;
+        labels.push(k);
+      }
+    }
+
+    return {
+      enabled: true,
+      connected: this.gamepadConnected,
+      stickX: diag.leftStickOut.x,
+      stickY: diag.leftStickOut.y,
+      activeLabels: labels.slice(0, 6),
+    };
+  }
+
   public rumble(strong: number, weak: number, durationMs: number): void {
-    if (this.activeGamepadIndex === null || typeof navigator.getGamepads !== 'function') {
+    if (this.activeGamepadIndex === null || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return;
     }
     try {
@@ -147,6 +299,52 @@ export class InputManager {
     }
   }
 
+  public testRumble(pattern: 'light' | 'heavy' | 'sweep'): boolean {
+    if (this.activeGamepadIndex === null || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return false;
+    }
+    try {
+      const gp = navigator.getGamepads()[this.activeGamepadIndex];
+      const actuator = gp?.vibrationActuator;
+      if (!actuator || typeof actuator.playEffect !== 'function') {
+        return false;
+      }
+      if (pattern === 'light') {
+        void actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: 140,
+          strongMagnitude: 0.18,
+          weakMagnitude: 0.65,
+        });
+      } else if (pattern === 'heavy') {
+        void actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: 280,
+          strongMagnitude: 1.0,
+          weakMagnitude: 0.55,
+        });
+      } else {
+        void actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: 180,
+          strongMagnitude: 0.35,
+          weakMagnitude: 0.9,
+        });
+        setTimeout(() => {
+          void actuator.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: 220,
+            strongMagnitude: 0.95,
+            weakMagnitude: 0.35,
+          });
+        }, 200);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public consumeBuffers(): void {
     this.lightBufferTimer = 0;
     this.heavyBufferTimer = 0;
@@ -159,12 +357,17 @@ export class InputManager {
     cameraWorldQuat: THREE.Quaternion,
     arenaWorldQuat: THREE.Quaternion,
     placementActive: boolean = false,
+    suspendGameplay: boolean = false,
   ): InputPollResult {
     const gp = this.selectGamepad();
     this.gamepadConnected = gp !== null;
     this.activeGamepadIndex = gp ? gp.index : null;
     this.gamepadLabel = gp ? this.formatGamepadLabel(gp.id) : 'No Gamepad';
 
+    // Always update live diagnostics snapshot (even while tester modal is open)
+    this.lastDiagnostics = this.captureDiagnostics(gp);
+
+    const triggeredInputs: TriggeredInputItem[] = [];
     let rawX = 0;
     let rawZ = 0;
     let scaleDelta = 0;
@@ -182,26 +385,11 @@ export class InputManager {
     let gpPlaceToggle = false;
 
     if (gp) {
-      const stick = applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, GAMEPAD_DEADZONE);
+      const stick = applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, this.deadzone);
       rawX += stick.x;
       rawZ += stick.y;
 
-      const rightStick = applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, GAMEPAD_DEADZONE);
-
-      // D-pad movement fallback (buttons 12..15)
-      if (!placementActive) {
-        if (this.isPressed(gp, 12)) rawZ -= 1;
-        if (this.isPressed(gp, 13)) rawZ += 1;
-        if (this.isPressed(gp, 14)) rawX -= 1;
-        if (this.isPressed(gp, 15)) rawX += 1;
-      } else {
-        if (this.isPressed(gp, 12)) scaleDelta += dt * 0.8;
-        if (this.isPressed(gp, 13)) scaleDelta -= dt * 0.8;
-        if (this.isPressed(gp, 14)) yawDelta += dt * 1.4;
-        if (this.isPressed(gp, 15)) yawDelta -= dt * 1.4;
-        if (Math.abs(rightStick.y) > 0.01) scaleDelta += -rightStick.y * dt * 1.05;
-        if (Math.abs(rightStick.x) > 0.01) yawDelta += -rightStick.x * dt * 1.6;
-      }
+      const rightStick = applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, this.deadzone);
 
       const light = this.isPressed(gp, 0); // A / South
       const dash = this.isPressed(gp, 1); // B / East
@@ -213,45 +401,59 @@ export class InputManager {
       const start = this.isPressed(gp, 9); // Start / Menu
       const l3 = this.isPressed(gp, 10); // L3 stick click
 
-      gpLightPressed = light && !this.prevButtons.light;
-      gpHeavyPressed = heavy && !this.prevButtons.heavy;
-      gpDashPressed = dash && !this.prevButtons.dash;
-      gpBlockHeld = block;
-      gpBlockJustPressed = block && !this.prevButtons.block;
-      gpSpecialPressed =
-        (specialR1 && !this.prevButtons.specialR1) || (specialY && !this.prevButtons.specialY);
-      if (l3 && !this.prevButtons.l3) {
-        gpPlaceToggle = true;
-      }
-
-      // Select: quick tap recenters, hold >= 0.45s toggles Placement Mode
-      if (select) {
-        if (!this.prevButtons.select) {
-          this.selectHoldTimer = 0;
-          this.selectHoldTriggered = false;
+      if (!suspendGameplay) {
+        if (!placementActive) {
+          if (this.isPressed(gp, 12)) rawZ -= 1;
+          if (this.isPressed(gp, 13)) rawZ += 1;
+          if (this.isPressed(gp, 14)) rawX -= 1;
+          if (this.isPressed(gp, 15)) rawX += 1;
+        } else {
+          if (this.isPressed(gp, 12)) scaleDelta += dt * 0.8;
+          if (this.isPressed(gp, 13)) scaleDelta -= dt * 0.8;
+          if (this.isPressed(gp, 14)) yawDelta += dt * 1.4;
+          if (this.isPressed(gp, 15)) yawDelta -= dt * 1.4;
+          if (Math.abs(rightStick.y) > 0.01) scaleDelta += -rightStick.y * dt * 1.05;
+          if (Math.abs(rightStick.x) > 0.01) yawDelta += -rightStick.x * dt * 1.6;
         }
-        this.selectHoldTimer += dt;
-        if (this.selectHoldTimer >= 0.45 && !this.selectHoldTriggered) {
+
+        gpLightPressed = light && !this.prevButtons.light;
+        gpHeavyPressed = heavy && !this.prevButtons.heavy;
+        gpDashPressed = dash && !this.prevButtons.dash;
+        gpBlockHeld = block;
+        gpBlockJustPressed = block && !this.prevButtons.block;
+        gpSpecialPressed =
+          (specialR1 && !this.prevButtons.specialR1) || (specialY && !this.prevButtons.specialY);
+        if (l3 && !this.prevButtons.l3) {
           gpPlaceToggle = true;
-          this.selectHoldTriggered = true;
         }
-      } else if (this.prevButtons.select && !this.selectHoldTriggered) {
-        gpRecenter = true;
-      }
 
-      // Start: quick tap recenters/starts, hold >= 0.7s restarts
-      if (start) {
-        if (!this.prevButtons.start) {
-          this.startHoldTimer = 0;
-          this.startHoldTriggered = false;
+        if (select) {
+          if (!this.prevButtons.select) {
+            this.selectHoldTimer = 0;
+            this.selectHoldTriggered = false;
+          }
+          this.selectHoldTimer += dt;
+          if (this.selectHoldTimer >= 0.45 && !this.selectHoldTriggered) {
+            gpPlaceToggle = true;
+            this.selectHoldTriggered = true;
+          }
+        } else if (this.prevButtons.select && !this.selectHoldTriggered) {
+          gpRecenter = true;
         }
-        this.startHoldTimer += dt;
-        if (this.startHoldTimer >= 0.7 && !this.startHoldTriggered) {
-          gpRestart = true;
-          this.startHoldTriggered = true;
+
+        if (start) {
+          if (!this.prevButtons.start) {
+            this.startHoldTimer = 0;
+            this.startHoldTriggered = false;
+          }
+          this.startHoldTimer += dt;
+          if (this.startHoldTimer >= 0.7 && !this.startHoldTriggered) {
+            gpRestart = true;
+            this.startHoldTriggered = true;
+          }
+        } else if (this.prevButtons.start && !this.startHoldTriggered) {
+          gpStartTapped = true;
         }
-      } else if (this.prevButtons.start && !this.startHoldTriggered) {
-        gpStartTapped = true;
       }
 
       this.prevButtons.light = light;
@@ -279,84 +481,118 @@ export class InputManager {
       this.selectHoldTriggered = false;
     }
 
-    // Keyboard discrete & continuous scale/yaw controls
-    if (this.keyScaleDownQueued) scaleDelta -= 0.15;
-    if (this.keyScaleUpQueued) scaleDelta += 0.15;
-    if (this.keysDown.has('KeyQ')) yawDelta += dt * 1.45;
-    if (this.keysDown.has('KeyE')) yawDelta -= dt * 1.45;
-
     let fighterInput = createEmptyInput();
     let confirmPressed = false;
     let cancelPressed = false;
+    let recenterRequested = false;
+    let restartRequested = false;
+    let placeModeToggled = false;
+    let dummyCyclePressed = false;
+    let opponentCyclePressed = false;
+    let autoMeterTogglePressed = false;
+    let practiceResetPosPressed = false;
 
-    if (placementActive) {
-      confirmPressed = gpLightPressed || this.keyEnterQueued;
-      cancelPressed = gpDashPressed || this.keyEscapeQueued;
-      this.consumeBuffers();
-    } else {
-      let keyX = 0;
-      let keyZ = 0;
-      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) keyX -= 1;
-      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) keyX += 1;
-      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) keyZ -= 1;
-      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) keyZ += 1;
-
-      rawX += keyX;
-      rawZ += keyZ;
-      const rawMag = Math.hypot(rawX, rawZ);
-      if (rawMag > 1) {
-        rawX /= rawMag;
-        rawZ /= rawMag;
-      }
-
-      const { moveX, moveZ } = this.projectMovementToArena(
-        rawX,
-        rawZ,
-        cameraWorldQuat,
-        arenaWorldQuat,
-      );
-
-      if (gpLightPressed || this.keyLightQueued) {
-        this.lightBufferTimer = INPUT_BUFFER_TIME;
-      } else {
-        this.lightBufferTimer = Math.max(0, this.lightBufferTimer - dt);
-      }
-
-      if (gpHeavyPressed || this.keyHeavyQueued) {
-        this.heavyBufferTimer = INPUT_BUFFER_TIME;
-      } else {
-        this.heavyBufferTimer = Math.max(0, this.heavyBufferTimer - dt);
-      }
-
-      if (gpDashPressed || this.keyDashQueued) {
-        this.dashBufferTimer = INPUT_BUFFER_TIME;
-      } else {
-        this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
-      }
-
-      if (gpSpecialPressed || this.keySpecialQueued) {
-        this.specialBufferTimer = INPUT_BUFFER_TIME;
-      } else {
-        this.specialBufferTimer = Math.max(0, this.specialBufferTimer - dt);
-      }
-
-      fighterInput = createEmptyInput();
-      fighterInput.moveX = moveX;
-      fighterInput.moveZ = moveZ;
-      fighterInput.lightPressed = this.lightBufferTimer > 0;
-      fighterInput.heavyPressed = this.heavyBufferTimer > 0;
-      fighterInput.dashPressed = this.dashBufferTimer > 0;
-      fighterInput.blockHeld = gpBlockHeld || this.keysDown.has('KeyL');
-      fighterInput.blockJustPressed = gpBlockJustPressed || this.keyBlockJustPressed;
-      fighterInput.specialPressed = this.specialBufferTimer > 0;
-    }
-
-    const recenterRequested = gpRecenter || this.keyRecenterQueued;
-    const restartRequested = gpRestart || (!placementActive && this.keyEnterQueued);
+    const testerTogglePressed = this.keyTesterToggleQueued;
     const muteToggled = this.keyMuteQueued;
     const musicMuteToggled = this.keyMusicMuteQueued;
-    const placeModeToggled = gpPlaceToggle || this.keyPlaceQueued;
-    const dummyCyclePressed = this.keyDummyCycleQueued;
+
+    if (suspendGameplay) {
+      cancelPressed = this.keyEscapeQueued;
+      this.consumeBuffers();
+    } else {
+      if (this.keyScaleDownQueued) scaleDelta -= 0.15;
+      if (this.keyScaleUpQueued) scaleDelta += 0.15;
+      if (this.keysDown.has('KeyQ')) yawDelta += dt * 1.45;
+      if (this.keysDown.has('KeyE')) yawDelta -= dt * 1.45;
+
+      if (placementActive) {
+        confirmPressed = gpLightPressed || this.keyEnterQueued;
+        cancelPressed = gpDashPressed || this.keyEscapeQueued;
+        this.consumeBuffers();
+      } else {
+        let keyX = 0;
+        let keyZ = 0;
+        if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) keyX -= 1;
+        if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) keyX += 1;
+        if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) keyZ -= 1;
+        if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) keyZ += 1;
+
+        rawX += keyX;
+        rawZ += keyZ;
+        const rawMag = Math.hypot(rawX, rawZ);
+        if (rawMag > 1) {
+          rawX /= rawMag;
+          rawZ /= rawMag;
+        }
+
+        const { moveX, moveZ } = this.projectMovementToArena(
+          rawX,
+          rawZ,
+          cameraWorldQuat,
+          arenaWorldQuat,
+        );
+
+        if (gpLightPressed) triggeredInputs.push({ label: 'A · Light', source: 'gamepad', accent: '#00f5ff' });
+        else if (this.keyLightQueued) triggeredInputs.push({ label: 'J · Light', source: 'keyboard', accent: '#00f5ff' });
+
+        if (gpHeavyPressed) triggeredInputs.push({ label: 'X · Heavy', source: 'gamepad', accent: '#ff9b28' });
+        else if (this.keyHeavyQueued) triggeredInputs.push({ label: 'K · Heavy', source: 'keyboard', accent: '#ff9b28' });
+
+        if (gpDashPressed) triggeredInputs.push({ label: 'B · Dash', source: 'gamepad', accent: '#56ffc0' });
+        else if (this.keyDashQueued) triggeredInputs.push({ label: 'Space · Dash', source: 'keyboard', accent: '#56ffc0' });
+
+        if (gpBlockJustPressed) triggeredInputs.push({ label: 'L1 · Block', source: 'gamepad', accent: '#75e8ff' });
+        else if (this.keyBlockJustPressed) triggeredInputs.push({ label: 'L · Block', source: 'keyboard', accent: '#75e8ff' });
+
+        if (gpSpecialPressed) triggeredInputs.push({ label: 'R1/Y · Special', source: 'gamepad', accent: '#ffe44d' });
+        else if (this.keySpecialQueued) triggeredInputs.push({ label: 'U · Special', source: 'keyboard', accent: '#ffe44d' });
+
+        if (gpRecenter) triggeredInputs.push({ label: 'Select · Recenter', source: 'gamepad', accent: '#d8f6ff' });
+        else if (this.keyRecenterQueued) triggeredInputs.push({ label: 'R · Recenter', source: 'keyboard', accent: '#d8f6ff' });
+
+        if (gpLightPressed || this.keyLightQueued) {
+          this.lightBufferTimer = INPUT_BUFFER_TIME;
+        } else {
+          this.lightBufferTimer = Math.max(0, this.lightBufferTimer - dt);
+        }
+
+        if (gpHeavyPressed || this.keyHeavyQueued) {
+          this.heavyBufferTimer = INPUT_BUFFER_TIME;
+        } else {
+          this.heavyBufferTimer = Math.max(0, this.heavyBufferTimer - dt);
+        }
+
+        if (gpDashPressed || this.keyDashQueued) {
+          this.dashBufferTimer = INPUT_BUFFER_TIME;
+        } else {
+          this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
+        }
+
+        if (gpSpecialPressed || this.keySpecialQueued) {
+          this.specialBufferTimer = INPUT_BUFFER_TIME;
+        } else {
+          this.specialBufferTimer = Math.max(0, this.specialBufferTimer - dt);
+        }
+
+        fighterInput = createEmptyInput();
+        fighterInput.moveX = moveX;
+        fighterInput.moveZ = moveZ;
+        fighterInput.lightPressed = this.lightBufferTimer > 0;
+        fighterInput.heavyPressed = this.heavyBufferTimer > 0;
+        fighterInput.dashPressed = this.dashBufferTimer > 0;
+        fighterInput.blockHeld = gpBlockHeld || this.keysDown.has('KeyL');
+        fighterInput.blockJustPressed = gpBlockJustPressed || this.keyBlockJustPressed;
+        fighterInput.specialPressed = this.specialBufferTimer > 0;
+      }
+
+      recenterRequested = gpRecenter || this.keyRecenterQueued;
+      restartRequested = gpRestart || (!placementActive && this.keyEnterQueued);
+      placeModeToggled = gpPlaceToggle || this.keyPlaceQueued;
+      dummyCyclePressed = this.keyDummyCycleQueued;
+      opponentCyclePressed = this.keyOpponentCycleQueued;
+      autoMeterTogglePressed = this.keyAutoMeterToggleQueued;
+      practiceResetPosPressed = this.keyPracticeResetPosQueued;
+    }
 
     this.keyLightQueued = false;
     this.keyHeavyQueued = false;
@@ -370,6 +606,10 @@ export class InputManager {
     this.keyMusicMuteQueued = false;
     this.keyPlaceQueued = false;
     this.keyDummyCycleQueued = false;
+    this.keyOpponentCycleQueued = false;
+    this.keyAutoMeterToggleQueued = false;
+    this.keyPracticeResetPosQueued = false;
+    this.keyTesterToggleQueued = false;
     this.keyScaleDownQueued = false;
     this.keyScaleUpQueued = false;
 
@@ -377,17 +617,110 @@ export class InputManager {
       fighterInput,
       recenterRequested,
       restartRequested,
-      startTapped: gpStartTapped,
+      startTapped: suspendGameplay ? false : gpStartTapped,
       muteToggled,
       musicMuteToggled,
       placeModeToggled,
       dummyCyclePressed,
+      opponentCyclePressed,
+      autoMeterTogglePressed,
+      practiceResetPosPressed,
+      testerTogglePressed,
       scaleDelta,
       yawDelta,
       confirmPressed,
       cancelPressed,
+      triggeredInputs,
       gamepadConnected: this.gamepadConnected,
       gamepadLabel: this.gamepadLabel,
+    };
+  }
+
+  private buildEmptyDiagnostics(): GamepadDiagnosticsSnapshot {
+    return {
+      connected: false,
+      activeIndex: null,
+      activeId: '',
+      mapping: 'none',
+      hasVibration: false,
+      deadzone: this.deadzone,
+      devices: [],
+      leftStickRaw: { x: 0, y: 0 },
+      leftStickOut: { x: 0, y: 0 },
+      rightStickRaw: { x: 0, y: 0 },
+      rightStickOut: { x: 0, y: 0 },
+      axes: [],
+      buttons: [],
+      activeKeys: [],
+    };
+  }
+
+  private captureDiagnostics(activeGp: Gamepad | null): GamepadDiagnosticsSnapshot {
+    const devices: GamepadDeviceInfo[] = [];
+    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
+      const pads = navigator.getGamepads();
+      for (let i = 0; i < pads.length; i += 1) {
+        const p = pads[i];
+        if (!p || !p.connected) continue;
+        devices.push({
+          index: p.index,
+          id: p.id || `Gamepad #${p.index}`,
+          mapping: p.mapping || 'non-standard',
+          axesCount: p.axes.length,
+          buttonsCount: p.buttons.length,
+          active: activeGp !== null && p.index === activeGp.index,
+          hasVibration: Boolean(p.vibrationActuator && typeof p.vibrationActuator.playEffect === 'function'),
+        });
+      }
+    }
+
+    const activeKeys: string[] = [];
+    for (const [code, label] of TRACKED_KEY_LABELS) {
+      if (this.keysDown.has(code)) {
+        activeKeys.push(label);
+      }
+    }
+
+    if (!activeGp) {
+      return {
+        ...this.buildEmptyDiagnostics(),
+        devices,
+        activeKeys,
+      };
+    }
+
+    const lx = activeGp.axes[0] ?? 0;
+    const ly = activeGp.axes[1] ?? 0;
+    const rx = activeGp.axes[2] ?? 0;
+    const ry = activeGp.axes[3] ?? 0;
+
+    const buttons: GamepadButtonReading[] = [];
+    for (let i = 0; i < activeGp.buttons.length; i += 1) {
+      const b = activeGp.buttons[i];
+      buttons.push({
+        index: i,
+        pressed: Boolean(b?.pressed),
+        value: typeof b?.value === 'number' ? b.value : 0,
+      });
+    }
+
+    return {
+      connected: true,
+      activeIndex: activeGp.index,
+      activeId: activeGp.id || `Gamepad #${activeGp.index}`,
+      mapping: activeGp.mapping || 'non-standard',
+      hasVibration: Boolean(
+        activeGp.vibrationActuator && typeof activeGp.vibrationActuator.playEffect === 'function',
+      ),
+      deadzone: this.deadzone,
+      devices,
+      leftStickRaw: { x: lx, y: ly },
+      leftStickOut: applyRadialDeadzone(lx, ly, this.deadzone),
+      rightStickRaw: { x: rx, y: ry },
+      rightStickOut: applyRadialDeadzone(rx, ry, this.deadzone),
+      axes: Array.from(activeGp.axes),
+      buttons,
+      activeKeys,
     };
   }
 
@@ -440,7 +773,7 @@ export class InputManager {
   }
 
   private selectGamepad(): Gamepad | null {
-    if (typeof navigator.getGamepads !== 'function') {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return null;
     }
     const pads = navigator.getGamepads();
@@ -467,14 +800,18 @@ export class InputManager {
   private formatGamepadLabel(id: string): string {
     const clean = id.replace(/\(.*\)/g, '').trim();
     if (!clean) return 'Gamepad Connected';
-    return clean.length > 26 ? `${clean.slice(0, 25)}…` : clean;
+    return clean.length > 22 ? `${clean.slice(0, 21)}…` : clean;
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    const target = e.target as HTMLElement | null;
+    const target = e.target as HTMLInputElement | HTMLElement | null;
     if (
       target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      (target.tagName === 'TEXTAREA' ||
+        target.isContentEditable ||
+        (target.tagName === 'INPUT' &&
+          (target as HTMLInputElement).type !== 'checkbox' &&
+          (target as HTMLInputElement).type !== 'range'))
     ) {
       return;
     }
@@ -484,7 +821,8 @@ export class InputManager {
       e.code === 'ArrowUp' ||
       e.code === 'ArrowDown' ||
       e.code === 'ArrowLeft' ||
-      e.code === 'ArrowRight'
+      e.code === 'ArrowRight' ||
+      e.code === 'Backspace'
     ) {
       e.preventDefault();
     }
@@ -526,6 +864,18 @@ export class InputManager {
           break;
         case 'KeyC':
           this.keyDummyCycleQueued = true;
+          break;
+        case 'KeyO':
+          this.keyOpponentCycleQueued = true;
+          break;
+        case 'KeyI':
+          this.keyAutoMeterToggleQueued = true;
+          break;
+        case 'KeyT':
+          this.keyTesterToggleQueued = true;
+          break;
+        case 'Backspace':
+          this.keyPracticeResetPosQueued = true;
           break;
         case 'BracketLeft':
         case 'Minus':

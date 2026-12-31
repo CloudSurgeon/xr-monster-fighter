@@ -1,8 +1,10 @@
 import './style.css';
 import { GameEngine } from './game/GameEngine';
 import type { HudSnapshot } from './game/GameEngine';
+import { MONSTER_ROSTER } from './game/roster';
 import type { MonsterKey } from './game/roster';
-import type { GameMode } from './game/types';
+import type { GameMode, PracticeChecklist } from './game/types';
+import { ControllerTester } from './ui/ControllerTester';
 
 function getEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -14,7 +16,20 @@ function getEl<T extends HTMLElement>(id: string): T {
 
 const sceneContainer = getEl<HTMLDivElement>('scene-container');
 const titleOverlay = getEl<HTMLElement>('title-overlay');
+const titleControllerBtn = getEl<HTMLButtonElement>('title-controller-btn');
 const matchToolbar = getEl<HTMLElement>('match-toolbar');
+const practicePanel = getEl<HTMLElement>('practice-panel');
+const practiceChecklistEl = getEl<HTMLUListElement>('practice-checklist');
+const practiceProgressEl = getEl<HTMLSpanElement>('practice-progress');
+const practiceInputTapeEl = getEl<HTMLDivElement>('practice-input-tape');
+const practiceDummyBtn = getEl<HTMLButtonElement>('practice-dummy-btn');
+const practiceOppBtn = getEl<HTMLButtonElement>('practice-opp-btn');
+const practiceMeterBtn = getEl<HTMLButtonElement>('practice-meter-btn');
+const practiceResetPosBtn = getEl<HTMLButtonElement>('practice-reset-pos-btn');
+const practiceSpecialBtn = getEl<HTMLButtonElement>('practice-special-btn');
+const practiceResetChecksBtn = getEl<HTMLButtonElement>('practice-reset-checks-btn');
+
+const controllerTesterModal = getEl<HTMLDivElement>('controller-tester-modal');
 const matchEndActions = getEl<HTMLDivElement>('match-end-actions');
 const matchEndLabel = getEl<HTMLParagraphElement>('match-end-label');
 const placementBar = getEl<HTMLElement>('placement-bar');
@@ -29,11 +44,9 @@ const playDesktopBtn = getEl<HTMLButtonElement>('play-desktop-btn');
 const rematchBtn = getEl<HTMLButtonElement>('rematch-btn');
 const endMenuBtn = getEl<HTMLButtonElement>('end-menu-btn');
 
-const gamepadIndicator = getEl<HTMLSpanElement>('gamepad-indicator');
+const gamepadIndicator = getEl<HTMLButtonElement>('gamepad-indicator');
 const gamepadText = getEl<HTMLSpanElement>('gamepad-text');
 const modeBadge = getEl<HTMLSpanElement>('mode-badge');
-const dojoDummyBtn = getEl<HTMLButtonElement>('dojo-dummy-btn');
-const dojoSpecialBtn = getEl<HTMLButtonElement>('dojo-special-btn');
 
 const toolbarPlaceBtn = getEl<HTMLButtonElement>('toolbar-place-btn');
 const toolbarScaleLabel = getEl<HTMLSpanElement>('toolbar-scale-label');
@@ -55,15 +68,20 @@ const placeCancelBtn = getEl<HTMLButtonElement>('place-cancel-btn');
 
 const xrPlaceBtn = getEl<HTMLButtonElement>('xr-place-btn');
 const xrScaleBtn = getEl<HTMLButtonElement>('xr-scale-btn');
+const xrInputsBtn = getEl<HTMLButtonElement>('xr-inputs-btn');
 const xrRecenterBtn = getEl<HTMLButtonElement>('xr-recenter-btn');
 const xrExitBtn = getEl<HTMLButtonElement>('xr-exit-btn');
 
 const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'));
 const fighterButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-fighter]'));
+const checklistItems = Array.from(
+  practiceChecklistEl.querySelectorAll<HTMLLIElement>('li[data-check]'),
+);
 
 let toastTimer: number | null = null;
 let arSupported = false;
 let controlsVisible = true;
+let lastTapeSig = '';
 
 function showToast(message: string, durationMs: number = 3000): void {
   toast.textContent = message;
@@ -82,20 +100,45 @@ function blurButton(btn: HTMLButtonElement): void {
 }
 
 function formatDummyShort(b: HudSnapshot['dojoDummyBehavior']): string {
+  if (b === 'passive') return 'Stand';
+  if (b === 'block') return 'Guard';
   if (b === 'heavy_telegraphs') return 'Heavy';
-  if (b === 'sparring') return 'Spar';
-  return 'Passive';
+  if (b === 'light_combos') return 'Light';
+  return 'Spar';
 }
+
+const tester = new ControllerTester(controllerTesterModal, {
+  onClose: () => engine.setControllerTesterOpen(false),
+  onDeadzoneChange: (val) => {
+    engine.setDeadzone(val);
+  },
+  onTestRumble: (pattern) => {
+    const ok = engine.testRumble(pattern);
+    if (!ok) {
+      showToast('Controller did not report vibrationActuator haptics.', 2400);
+    }
+    return ok;
+  },
+  onToggleHudTelemetry: (enabled) => {
+    engine.setHudInputTelemetry(enabled);
+    showToast(enabled ? 'Live inputs enabled on 3D HUD' : '3D HUD input readout hidden', 1800);
+  },
+});
 
 function syncUI(snap: HudSnapshot): void {
   const inTitle = snap.phase === 'title';
   const inMatchEnd = snap.phase === 'match_end';
+  const inPractice = snap.mode === 'training' && !inTitle;
 
-  titleOverlay.hidden = !inTitle || snap.xrActive || snap.placementActive;
+  titleOverlay.hidden = !inTitle || snap.xrActive || snap.placementActive || snap.controllerTesterOpen;
   matchToolbar.hidden = inTitle || snap.xrActive;
-  placementBar.hidden = !snap.placementActive || snap.xrActive;
-  controlsStrip.hidden = inTitle || snap.xrActive || snap.placementActive || !controlsVisible;
-  matchEndActions.hidden = !inMatchEnd || snap.xrActive || snap.placementActive;
+  practicePanel.hidden = !inPractice || snap.xrActive || snap.placementActive || snap.controllerTesterOpen;
+  placementBar.hidden = !snap.placementActive || snap.xrActive || snap.controllerTesterOpen;
+  controllerTesterModal.hidden = !snap.controllerTesterOpen || snap.xrActive;
+  controlsStrip.hidden =
+    inTitle || snap.xrActive || snap.placementActive || snap.controllerTesterOpen || !controlsVisible;
+  matchEndActions.hidden =
+    !inMatchEnd || snap.xrActive || snap.placementActive || snap.controllerTesterOpen;
 
   modeButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === snap.mode);
@@ -105,26 +148,54 @@ function syncUI(snap: HudSnapshot): void {
   });
 
   if (snap.mode === 'training') {
-    modeBadge.textContent = 'PARRY DOJO';
-    dojoDummyBtn.hidden = false;
-    dojoSpecialBtn.hidden = false;
-    dojoDummyBtn.innerHTML = `Dummy: ${formatDummyShort(snap.dojoDummyBehavior)} <kbd>C</kbd>`;
+    modeBadge.textContent = 'PRACTICE';
+    practiceDummyBtn.innerHTML = `Dummy: ${formatDummyShort(snap.dojoDummyBehavior)} <kbd>C</kbd>`;
+    practiceOppBtn.innerHTML = `Opp: ${MONSTER_ROSTER[snap.aiMonsterKey].name} <kbd>O</kbd>`;
+    practiceMeterBtn.innerHTML = `Meter: ${snap.practiceAutoMeter ? 'Auto' : 'Normal'} <kbd>I</kbd>`;
+
+    let doneCount = 0;
+    for (const li of checklistItems) {
+      const key = li.dataset.check as keyof PracticeChecklist | undefined;
+      const done = key ? snap.practiceChecklist[key] : false;
+      li.classList.toggle('done', done);
+      if (done) doneCount += 1;
+    }
+    practiceProgressEl.textContent = `${doneCount}/${checklistItems.length}`;
+
+    const tapeSig = snap.practiceRecentInputs.map((e) => e.id).join(',');
+    if (tapeSig !== lastTapeSig) {
+      lastTapeSig = tapeSig;
+      practiceInputTapeEl.innerHTML = '';
+      if (snap.practiceRecentInputs.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'tape-empty';
+        empty.textContent = 'Press any move…';
+        practiceInputTapeEl.appendChild(empty);
+      } else {
+        for (const entry of snap.practiceRecentInputs) {
+          const pill = document.createElement('span');
+          pill.className = 'tape-pill';
+          pill.style.setProperty('--pill-color', entry.accent);
+          pill.textContent = entry.label;
+          practiceInputTapeEl.appendChild(pill);
+        }
+      }
+    }
   } else if (snap.mode === 'arcade') {
     modeBadge.textContent = `ARCADE ${snap.arcadeStage}/3`;
-    dojoDummyBtn.hidden = true;
-    dojoSpecialBtn.hidden = true;
   } else {
     modeBadge.textContent = 'QUICK DUEL';
-    dojoDummyBtn.hidden = true;
-    dojoSpecialBtn.hidden = true;
   }
 
   toolbarScaleLabel.textContent = `${snap.arenaScale.toFixed(1)}×`;
-  toolbarPlaceBtn.classList.toggle('muted', false);
   toolbarMusicBtn.classList.toggle('muted', snap.musicMuted);
   toolbarMusicBtn.innerHTML = snap.musicMuted ? 'Music Off <kbd>N</kbd>' : 'Music <kbd>N</kbd>';
   toolbarMuteBtn.classList.toggle('muted', snap.muted);
   toolbarMuteBtn.innerHTML = snap.muted ? 'SFX Off <kbd>M</kbd>' : 'SFX <kbd>M</kbd>';
+  xrInputsBtn.classList.toggle('muted', !snap.hudInputTelemetryEnabled);
+
+  tester.setHudTelemetryChecked(snap.hudInputTelemetryEnabled);
+  tester.setDeadzoneValue(snap.deadzone);
 
   if (inMatchEnd) {
     const playerWon = snap.playerRounds > snap.aiRounds;
@@ -147,6 +218,7 @@ const engine = new GameEngine(sceneContainer, {
     syncUI(engine.getSnapshot());
   },
   onNotice: (msg) => showToast(msg, 2200),
+  onDiagnostics: (diag) => tester.update(diag),
 });
 
 async function detectAR(): Promise<void> {
@@ -195,7 +267,15 @@ fighterButtons.forEach((btn) => {
   });
 });
 
-// Primary CTAs
+// Primary CTAs & Controller Tester triggers
+titleControllerBtn.addEventListener('click', () => {
+  blurButton(titleControllerBtn);
+  engine.toggleControllerTester();
+});
+gamepadIndicator.addEventListener('click', () => {
+  blurButton(gamepadIndicator);
+  engine.toggleControllerTester();
+});
 enterArBtn.addEventListener('click', () => void handleEnterAR(enterArBtn));
 toolbarArBtn.addEventListener('click', () => void handleEnterAR(toolbarArBtn));
 playDesktopBtn.addEventListener('click', () => {
@@ -213,15 +293,33 @@ endMenuBtn.addEventListener('click', () => {
   engine.returnToMenu();
 });
 
-// Toolbar actions
-dojoDummyBtn.addEventListener('click', () => {
-  blurButton(dojoDummyBtn);
+// Practice Panel controls
+practiceDummyBtn.addEventListener('click', () => {
+  blurButton(practiceDummyBtn);
   engine.cycleDojoDummy();
 });
-dojoSpecialBtn.addEventListener('click', () => {
-  blurButton(dojoSpecialBtn);
+practiceOppBtn.addEventListener('click', () => {
+  blurButton(practiceOppBtn);
+  engine.cyclePracticeOpponent();
+});
+practiceMeterBtn.addEventListener('click', () => {
+  blurButton(practiceMeterBtn);
+  engine.togglePracticeAutoMeter();
+});
+practiceResetPosBtn.addEventListener('click', () => {
+  blurButton(practiceResetPosBtn);
+  engine.resetPracticePositions();
+});
+practiceSpecialBtn.addEventListener('click', () => {
+  blurButton(practiceSpecialBtn);
   engine.fillDojoSpecial();
 });
+practiceResetChecksBtn.addEventListener('click', () => {
+  blurButton(practiceResetChecksBtn);
+  engine.resetPracticeChecklist();
+});
+
+// Toolbar actions
 toolbarPlaceBtn.addEventListener('click', () => {
   blurButton(toolbarPlaceBtn);
   engine.togglePlacementMode();
@@ -299,6 +397,11 @@ xrScaleBtn.addEventListener('click', () => {
   blurButton(xrScaleBtn);
   const current = engine.getSnapshot().arenaScale;
   engine.setScalePreset(current >= 2.0 ? 0.8 : current + 0.4);
+});
+xrInputsBtn.addEventListener('click', () => {
+  blurButton(xrInputsBtn);
+  const next = !engine.getSnapshot().hudInputTelemetryEnabled;
+  engine.setHudInputTelemetry(next);
 });
 xrRecenterBtn.addEventListener('click', () => {
   blurButton(xrRecenterBtn);

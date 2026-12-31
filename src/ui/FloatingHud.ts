@@ -3,6 +3,7 @@ import { ROUNDS_TO_WIN } from '../game/types';
 import type {
   DojoStats,
   GameMode,
+  HudInputTelemetry,
   MatchPhase,
   RoundBannerState,
 } from '../game/types';
@@ -18,6 +19,7 @@ export interface FloatingHudContext {
   placementActive: boolean;
   placementScale: number;
   placementHitLocked: boolean;
+  hudInputTelemetry?: HudInputTelemetry;
 }
 
 export class FloatingHud {
@@ -122,6 +124,11 @@ export class FloatingHud {
       Math.ceil(roundTimeLeft),
       phase,
       banner?.text ?? '',
+      context.hudInputTelemetry?.enabled ? 1 : 0,
+      context.hudInputTelemetry?.connected ? 1 : 0,
+      context.hudInputTelemetry ? context.hudInputTelemetry.stickX.toFixed(1) : '',
+      context.hudInputTelemetry ? context.hudInputTelemetry.stickY.toFixed(1) : '',
+      context.hudInputTelemetry ? context.hudInputTelemetry.activeLabels.join(',') : '',
       pulseTick,
     ].join('|');
 
@@ -179,7 +186,7 @@ export class FloatingHud {
 
     const headerLabel =
       context.mode === 'training'
-        ? 'DOJO'
+        ? 'PRACTICE'
         : context.mode === 'arcade'
           ? `STG ${context.arcadeStage}/3 · R${Math.min(3, roundNumber)}`
           : `ROUND ${Math.min(3, roundNumber)}/3`;
@@ -255,8 +262,14 @@ export class FloatingHud {
       }
     }
 
-    // Dojo live stats readout anchored cleanly below combo badge band
-    if (context.mode === 'training' && !activeBannerText) {
+    // Lower band: live 3D input telemetry (if enabled), Practice stats, or status banner
+    if (context.hudInputTelemetry?.enabled && !bannerWide) {
+      const tel = context.hudInputTelemetry;
+      const btns = tel.activeLabels.length > 0 ? tel.activeLabels.join(' · ') : 'IDLE';
+      const padPrefix = tel.connected ? 'PAD' : 'KEY';
+      const line = `${padPrefix}  L(${tel.stickX.toFixed(1)}, ${tel.stickY.toFixed(1)})  ·  ${btns}`;
+      this.drawSmallTag(ctx, cx, 226, line, '#00f5ff', 680);
+    } else if (context.mode === 'training' && !activeBannerText) {
       const timing = context.dojoStats.lastTiming
         ? context.dojoStats.lastTiming.toUpperCase()
         : '—';
