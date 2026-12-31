@@ -445,6 +445,20 @@ export class GameEngine {
     return this.inputManager.getDiagnostics();
   }
 
+  public selectGamepadDevice(key: string | null): void {
+    this.inputManager.setPreferredDeviceKey(key);
+    const diag = this.inputManager.rescanGamepads(this.xrSession);
+    this.callbacks.onDiagnostics?.(diag);
+    this.emitSnapshot();
+  }
+
+  public rescanGamepads(): GamepadDiagnosticsSnapshot {
+    const diag = this.inputManager.rescanGamepads(this.xrSession);
+    this.callbacks.onDiagnostics?.(diag);
+    this.emitSnapshot();
+    return diag;
+  }
+
   private formatDummyLabel(b: TrainingDummyBehavior): string {
     if (b === 'passive') return 'Stand';
     if (b === 'block') return 'Guard';
@@ -505,6 +519,18 @@ export class GameEngine {
 
     session.addEventListener('end', () => {
       this.handleXRSessionEnd();
+    });
+    session.addEventListener('selectstart', (ev) => {
+      const gp = ev.inputSource?.gamepad;
+      this.inputManager.notifyXRSelectStart(Boolean(gp && gp.buttons.length > 0));
+    });
+    session.addEventListener('squeezestart', (ev) => {
+      const gp = ev.inputSource?.gamepad;
+      this.inputManager.notifyXRSqueezeStart(Boolean(gp && gp.buttons.length >= 2));
+    });
+    session.addEventListener('inputsourceschange', () => {
+      this.inputManager.rescanGamepads(this.xrSession);
+      this.emitSnapshot();
     });
 
     await this.renderer.xr.setSession(session);
@@ -808,6 +834,7 @@ export class GameEngine {
       this.tmpArenaQuat,
       this.placement.isActive(),
       this.controllerTesterOpen,
+      this.xrSession,
     );
 
     if (pollResult.muteToggled) this.toggleMute();

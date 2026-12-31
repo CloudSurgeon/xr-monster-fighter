@@ -501,4 +501,237 @@ describe('InputManager configurable deadzone & gamepad diagnostics', () => {
       manager.dispose();
     }
   });
+
+  function makePad(overrides: Partial<Gamepad> & { index: number; id: string }): Gamepad {
+    const base = {
+      mapping: 'standard' as GamepadMappingType,
+      connected: true,
+      timestamp: 100,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+      vibrationActuator: undefined,
+    };
+    return { ...base, ...overrides } as unknown as Gamepad;
+  }
+
+  function withMockGamepads(padsGetter: () => Array<Gamepad | null>, fn: () => void): void {
+    const orig = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: padsGetter,
+    });
+    try {
+      fn();
+    } finally {
+      if (orig) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', orig);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  }
+
+  it('prefers real Bluetooth controller at slot 1 over phantom Android HID device at slot 0', () => {
+    const manager = new InputManager();
+    const phantom = makePad({
+      index: 0,
+      id: 'gpio-keys',
+      mapping: '' as GamepadMappingType,
+      axes: [0, 0],
+      buttons: [{ pressed: false, touched: false, value: 0 }] as unknown as GamepadButton[],
+    });
+    const xbox = makePad({
+      index: 1,
+      id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+      mapping: 'standard',
+    });
+
+    try {
+      withMockGamepads(() => [phantom, xbox], () => {
+        const identity = new Quaternion();
+        const res = manager.poll(0.016, identity, identity, false, false);
+        const diag = manager.getDiagnostics();
+        expect(res.gamepadConnected).toBe(true);
+        expect(diag.activeIndex).toBe(1);
+        expect(diag.activeKey).toBe('gp:1');
+        expect(diag.activeSource).toBe('gamepad');
+        expect(diag.devices.length).toBe(2);
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('auto-switches on live activity without resting -1.0 trigger stealing focus, and supports manual pinning', () => {
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    let pad0 = makePad({
+      index: 0,
+      id: 'Controller Alpha',
+      axes: [0, 0, 0, -1],
+    });
+    let pad1 = makePad({
+      index: 1,
+      id: 'Controller Beta',
+      axes: [0, 0, 0, 0],
+    });
+
+    try {
+      withMockGamepads(() => [pad0, pad1], () => {
+        // Initial idle frame establishes baseline axes without resting -1 trigger firing activity
+        manager.poll(0.016, identity, identity, false, false);
+        expect(manager.getDiagnostics().activeKey).toBe('gp:0');
+
+        // Live button press on slot 1 auto-switches active device to gp:1
+        pad1 = makePad({
+          index: 1,
+          id: 'Controller Beta',
+          axes: [0, 0, 0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({
+            pressed: i === 0,
+            touched: i === 0,
+            value: i === 0 ? 1 : 0,
+          })) as unknown as GamepadButton[],
+        });
+        const switched = manager.poll(0.016, identity, identity, false, false);
+        expect(manager.getDiagnostics().activeKey).toBe('gp:1');
+        expect(switched.fighterInput.lightPressed).toBe(true);
+
+        // Manual pin forces gp:0 even while gp:1 stays pressed
+        manager.setPreferredDeviceKey('gp:0');
+        manager.poll(0.016, identity, identity, false, false);
+        expect(manager.getDiagnostics().activeKey).toBe('gp:0');
+        expect(manager.getDiagnostics().pinnedDeviceKey).toBe('gp:0');
+
+        // Clearing pin returns to auto mode and picks active gp:1 again
+        manager.setPreferredDeviceKey(null);
+        manager.poll(0.016, identity, identity, false, false);
+        expect(manager.getDiagnostics().activeKey).toBe('gp:1');
+        expect(manager.getDiagnostics().pinnedDeviceKey).toBeNull();
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('accepts relaxed non-standard controller with 2 buttons and Android hat-switch D-pad on axes[6]/axes[7]', () => {
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    const nonStd = makePad({
+      index: 0,
+      id: 'Bluetooth HID Mini Pad',
+      mapping: '' as GamepadMappingType,
+      axes: [0, 0, 0, 0, 0, 0, 1, 0],
+      buttons: [
+        { pressed: false, touched: false, value: 0 },
+        { pressed: false, touched: false, value: 0 },
+      ] as unknown as GamepadButton[],
+    });
+
+    try {
+      withMockGamepads(() => [nonStd], () => {
+        const res = manager.poll(0.016, identity, identity, false, false);
+        const diag = manager.getDiagnostics();
+        expect(diag.connected).toBe(true);
+        expect(diag.activeSource).toBe('gamepad');
+        expect(res.fighterInput.moveX).toBeGreaterThan(0.5);
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('reads WebXR XRSession.inputSources gamepad thumbstick axes[2]/axes[3] and trigger button', () => {
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    const xrPad = makePad({
+      index: 0,
+      id: '',
+      mapping: 'xr-standard' as GamepadMappingType,
+      axes: [0, 0, 0.85, 0],
+      buttons: Array.from({ length: 6 }, (_, i) => ({
+        pressed: i === 0,
+        touched: i === 0,
+        value: i === 0 ? 1 : 0,
+      })) as unknown as GamepadButton[],
+    });
+    const fakeXRSession = {
+      inputSources: [
+        {
+          handedness: 'right',
+          targetRayMode: 'tracked-pointer',
+          profiles: ['generic-trigger-squeeze-thumbstick'],
+          gamepad: xrPad,
+        },
+      ],
+    } as unknown as XRSession;
+
+    try {
+      withMockGamepads(() => [], () => {
+        const res = manager.poll(0.016, identity, identity, false, false, fakeXRSession);
+        const diag = manager.getDiagnostics();
+        expect(diag.connected).toBe(true);
+        expect(diag.activeSource).toBe('xr');
+        expect(diag.xrInputSources.length).toBe(1);
+        expect(diag.leftStickRaw.x).toBeCloseTo(0.85, 2);
+        expect(res.fighterInput.moveX).toBeGreaterThan(0.5);
+        expect(res.fighterInput.lightPressed).toBe(true);
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('maps Android Gamepad KeyboardEvent keyCode 96 to Light while ignoring desktop Numpad0', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const mockWindow = {
+      isSecureContext: true,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    (globalThis as { window?: unknown }).window = mockWindow;
+
+    const emitKeyDown = (ev: { key: string; code: string; keyCode: number }) => {
+      for (const cb of listeners.get('keydown') ?? []) {
+        cb({ ...ev, repeat: false, target: null, preventDefault: () => undefined });
+      }
+    };
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    try {
+      withMockGamepads(() => [], () => {
+        // Desktop Numpad0 must NOT trigger lightPressed
+        emitKeyDown({ key: '0', code: 'Numpad0', keyCode: 96 });
+        const numpadRes = manager.poll(0.016, identity, identity, false, false);
+        expect(numpadRes.fighterInput.lightPressed).toBe(false);
+        expect(manager.getDiagnostics().lastKeyEvent?.code).toBe('Numpad0');
+
+        // Android Bluetooth HID/gamepad keyCode 96 with Unidentified code DOES trigger lightPressed
+        emitKeyDown({ key: 'Unidentified', code: '', keyCode: 96 });
+        const androidRes = manager.poll(0.016, identity, identity, false, false);
+        expect(androidRes.fighterInput.lightPressed).toBe(true);
+        expect(manager.getDiagnostics().lastKeyEvent?.keyCode).toBe(96);
+        expect(manager.getDiagnostics().lastKeyEvent?.key).toBe('Unidentified');
+      });
+    } finally {
+      manager.dispose();
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+  });
 });

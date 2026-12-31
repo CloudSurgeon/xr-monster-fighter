@@ -578,6 +578,9 @@ kbd {
   position: fixed;
   top: 14px;
   right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   pointer-events: auto;
 }
 
@@ -845,13 +848,70 @@ kbd {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--line-subtle);
+  font-family: var(--font-body);
   font-size: 0.68rem;
   color: var(--text-muted);
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+button.dev-pill {
+  cursor: pointer;
+}
+
+button.dev-pill:hover {
+  border-color: rgba(0, 245, 255, 0.55);
+  background: rgba(0, 245, 255, 0.12);
+  color: var(--text-main);
 }
 
 .dev-pill.active {
   border-color: #28ff9c;
   color: #84ffcf;
+}
+
+.dev-pill.pinned {
+  background: rgba(0, 245, 255, 0.2);
+  border-color: #00f5ff;
+  color: #ffffff;
+}
+
+.tester-env-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.env-chip {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.env-chip.ok {
+  border-color: rgba(40, 255, 156, 0.45);
+  color: #84ffcf;
+}
+
+.env-chip.warn {
+  border-color: rgba(255, 209, 71, 0.45);
+  color: #ffe89a;
+}
+
+.env-chip.danger {
+  background: rgba(255, 69, 92, 0.16);
+  border-color: rgba(255, 69, 92, 0.65);
+  color: #ffb3bd;
+}
+
+.env-chip.active {
+  background: rgba(0, 245, 255, 0.18);
+  border-color: rgba(0, 245, 255, 0.6);
+  color: #ffffff;
 }
 
 .tester-wake-banner {
@@ -862,6 +922,12 @@ kbd {
   border: 1px solid rgba(255, 209, 71, 0.36);
   font-size: 0.76rem;
   color: #ffe89a;
+}
+
+.tester-wake-banner.danger {
+  background: rgba(255, 69, 92, 0.16);
+  border-color: rgba(255, 69, 92, 0.65);
+  color: #ffc2ca;
 }
 
 .tester-grid {

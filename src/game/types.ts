@@ -397,22 +397,52 @@ export interface GamepadButtonReading {
 }
 
 export interface GamepadDeviceInfo {
+  key: string;
+  source: 'gamepad' | 'xr';
   index: number;
   id: string;
   mapping: string;
   axesCount: number;
   buttonsCount: number;
   active: boolean;
+  pinned: boolean;
   hasVibration: boolean;
+  timestamp: number;
+}
+
+export interface XRInputSourceInfo {
+  index: number;
+  handedness: string;
+  targetRayMode: string;
+  profiles: string[];
+  hasGamepad: boolean;
+  axesCount: number;
+  buttonsCount: number;
+}
+
+export interface RawKeyEventInfo {
+  key: string;
+  code: string;
+  keyCode: number;
+  timestamp: number;
 }
 
 export interface GamepadDiagnosticsSnapshot {
   connected: boolean;
   activeIndex: number | null;
+  activeKey: string | null;
+  activeSource: 'none' | 'gamepad' | 'xr';
+  pinnedDeviceKey: string | null;
   activeId: string;
   mapping: string;
   hasVibration: boolean;
   deadzone: number;
+  isSecureContext: boolean;
+  gamepadApiAvailable: boolean;
+  rawSlotCount: number;
+  connectedEventCount: number;
+  xrInputSources: XRInputSourceInfo[];
+  lastKeyEvent: RawKeyEventInfo | null;
   devices: GamepadDeviceInfo[];
   leftStickRaw: { x: number; y: number };
   leftStickOut: { x: number; y: number };

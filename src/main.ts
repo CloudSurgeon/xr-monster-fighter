@@ -17,6 +17,7 @@ function getEl<T extends HTMLElement>(id: string): T {
 const sceneContainer = getEl<HTMLDivElement>('scene-container');
 const titleOverlay = getEl<HTMLElement>('title-overlay');
 const titleControllerBtn = getEl<HTMLButtonElement>('title-controller-btn');
+const titlePadDot = getEl<HTMLSpanElement>('title-pad-dot');
 const matchToolbar = getEl<HTMLElement>('match-toolbar');
 const practicePanel = getEl<HTMLElement>('practice-panel');
 const practiceChecklistEl = getEl<HTMLUListElement>('practice-checklist');
@@ -123,6 +124,18 @@ const tester = new ControllerTester(controllerTesterModal, {
     engine.setHudInputTelemetry(enabled);
     showToast(enabled ? 'Live inputs enabled on 3D HUD' : '3D HUD input readout hidden', 1800);
   },
+  onSelectDevice: (key) => {
+    engine.selectGamepadDevice(key);
+  },
+  onRescan: () => {
+    const diag = engine.rescanGamepads();
+    showToast(
+      diag.connected
+        ? `Detected: ${diag.activeId.slice(0, 28)}`
+        : `No gamepad found (${diag.rawSlotCount} raw slot${diag.rawSlotCount === 1 ? '' : 's'})`,
+      2200,
+    );
+  },
 });
 
 function syncUI(snap: HudSnapshot): void {
@@ -207,6 +220,7 @@ function syncUI(snap: HudSnapshot): void {
           : `DEFEAT · ${snap.playerRounds}-${snap.aiRounds}`;
   }
 
+  titlePadDot.classList.toggle('connected', snap.gamepadConnected);
   gamepadIndicator.classList.toggle('connected', snap.gamepadConnected);
   gamepadText.textContent = snap.gamepadConnected ? `${snap.gamepadLabel}` : 'No Gamepad';
 }
@@ -428,4 +442,10 @@ window.addEventListener('gamepaddisconnected', () => {
 });
 
 syncUI(engine.getSnapshot());
+if (!window.isSecureContext) {
+  showToast(
+    'Not HTTPS — Chrome blocks Bluetooth Gamepad & WebXR on http:// LAN URLs. Open https:// instead.',
+    6500,
+  );
+}
 void detectAR();

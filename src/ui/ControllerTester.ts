@@ -5,6 +5,8 @@ export interface ControllerTesterCallbacks {
   onDeadzoneChange: (value: number) => void;
   onTestRumble: (pattern: 'light' | 'heavy' | 'sweep') => boolean;
   onToggleHudTelemetry: (enabled: boolean) => void;
+  onSelectDevice: (key: string | null) => void;
+  onRescan: () => void;
 }
 
 interface MappedPadDef {
@@ -61,6 +63,13 @@ export class ControllerTester {
   private readonly devicesRow: HTMLDivElement;
   private readonly wakeBanner: HTMLParagraphElement;
 
+  private readonly envSecureEl: HTMLSpanElement;
+  private readonly envApiEl: HTMLSpanElement;
+  private readonly envSlotsEl: HTMLSpanElement;
+  private readonly envEventsEl: HTMLSpanElement;
+  private readonly envXrEl: HTMLSpanElement;
+  private readonly envKeyEl: HTMLSpanElement;
+
   private readonly leftCanvas: HTMLCanvasElement;
   private readonly leftCtx: CanvasRenderingContext2D | null;
   private readonly leftReadout: HTMLSpanElement;
@@ -91,6 +100,7 @@ export class ControllerTester {
   private readonly verifiedButtons = new Set<number>();
   private readonly prevButtonPressed = new Map<number, boolean>();
   private readonly logEntries: string[] = [];
+  private lastLoggedKeyTimestamp = 0;
 
   constructor(root: HTMLElement, callbacks: ControllerTesterCallbacks) {
     this.root = root;
@@ -104,6 +114,7 @@ export class ControllerTester {
             <h2 class="tester-heading">Controller Tester</h2>
           </div>
           <div class="tester-header-actions">
+            <button id="tester-rescan-btn" class="hud-btn hud-btn-ghost" type="button">Rescan</button>
             <button id="tester-reset-btn" class="hud-btn hud-btn-ghost" type="button">Reset Checks</button>
             <button id="tester-close-btn" class="hud-btn hud-btn-primary" type="button">Close <kbd>Esc</kbd></button>
           </div>
@@ -113,6 +124,14 @@ export class ControllerTester {
           <span id="tester-status-dot" class="status-dot"></span>
           <span id="tester-device-title" class="tester-device-title">No Bluetooth Controller Detected</span>
           <span id="tester-device-meta" class="tester-device-meta">0 axes · 0 buttons</span>
+        </div>
+        <div id="tester-env-strip" class="tester-env-strip" aria-label="Environment Diagnostics">
+          <span id="tester-env-secure" class="env-chip">Secure Context …</span>
+          <span id="tester-env-api" class="env-chip">Gamepad API …</span>
+          <span id="tester-env-slots" class="env-chip">Slots: 0/0</span>
+          <span id="tester-env-events" class="env-chip">Events: 0</span>
+          <span id="tester-env-xr" class="env-chip">XR Inputs: 0</span>
+          <span id="tester-env-key" class="env-chip">Last Key: —</span>
         </div>
         <div id="tester-devices-row" class="tester-devices-row"></div>
         <p id="tester-wake-banner" class="tester-wake-banner">
@@ -203,6 +222,13 @@ export class ControllerTester {
     this.devicesRow = this.q('#tester-devices-row');
     this.wakeBanner = this.q('#tester-wake-banner');
 
+    this.envSecureEl = this.q('#tester-env-secure');
+    this.envApiEl = this.q('#tester-env-api');
+    this.envSlotsEl = this.q('#tester-env-slots');
+    this.envEventsEl = this.q('#tester-env-events');
+    this.envXrEl = this.q('#tester-env-xr');
+    this.envKeyEl = this.q('#tester-env-key');
+
     this.leftCanvas = this.q('#tester-left-stick');
     this.leftCtx = this.leftCanvas.getContext('2d');
     this.leftReadout = this.q('#tester-left-readout');
@@ -248,6 +274,13 @@ export class ControllerTester {
     closeBtn.addEventListener('click', () => {
       closeBtn.blur();
       this.callbacks.onClose();
+    });
+
+    const rescanBtn = this.q<HTMLButtonElement>('#tester-rescan-btn');
+    rescanBtn.addEventListener('click', () => {
+      rescanBtn.blur();
+      this.callbacks.onRescan();
+      this.pushLog('Rescanned gamepads & XR inputSources');
     });
 
     const resetBtn = this.q<HTMLButtonElement>('#tester-reset-btn');
@@ -314,9 +347,57 @@ export class ControllerTester {
     this.root.classList.toggle('has-pad', diag.connected);
     this.wakeBanner.hidden = diag.connected;
 
+    // Environment & low-level diagnostics strip
+    this.envSecureEl.textContent = diag.isSecureContext ? 'Secure Context ✓' : 'Insecure HTTP ⚠';
+    this.envSecureEl.classList.toggle('ok', diag.isSecureContext);
+    this.envSecureEl.classList.toggle('danger', !diag.isSecureContext);
+
+    this.envApiEl.textContent = diag.gamepadApiAvailable ? 'Gamepad API ✓' : 'API Missing ✗';
+    this.envApiEl.classList.toggle('ok', diag.gamepadApiAvailable);
+    this.envApiEl.classList.toggle('danger', !diag.gamepadApiAvailable);
+
+    this.envSlotsEl.textContent = `Slots: ${diag.devices.length}/${diag.rawSlotCount}`;
+    this.envSlotsEl.classList.toggle('ok', diag.devices.length > 0);
+    this.envSlotsEl.classList.toggle('warn', diag.devices.length === 0 && diag.rawSlotCount > 0);
+
+    this.envEventsEl.textContent = `Events: ${diag.connectedEventCount}`;
+    this.envEventsEl.classList.toggle('ok', diag.connectedEventCount > 0);
+
+    this.envXrEl.textContent = `XR Inputs: ${diag.xrInputSources.length}`;
+    this.envXrEl.classList.toggle('ok', diag.xrInputSources.length > 0);
+
+    if (diag.lastKeyEvent) {
+      const k = diag.lastKeyEvent;
+      const keyLabel = k.code !== '(empty)' ? k.code : k.key;
+      this.envKeyEl.textContent = `Last Key: ${keyLabel} (#${k.keyCode})`;
+      this.envKeyEl.classList.add('active');
+      if (k.timestamp !== this.lastLoggedKeyTimestamp) {
+        this.lastLoggedKeyTimestamp = k.timestamp;
+        this.pushLog(`Key: "${k.key}" code="${k.code}" (#${k.keyCode})`);
+      }
+    } else {
+      this.envKeyEl.textContent = 'Last Key: —';
+      this.envKeyEl.classList.remove('active');
+    }
+
+    if (!diag.isSecureContext) {
+      this.wakeBanner.classList.add('danger');
+      this.wakeBanner.textContent =
+        'Chrome blocks the Web Gamepad API on insecure http:// LAN URLs. Open the https:// dev server URL (accept the local certificate) or use adb reverse tcp:5173 tcp:5173 with https://localhost:5173.';
+    } else if (!diag.gamepadApiAvailable) {
+      this.wakeBanner.classList.add('danger');
+      this.wakeBanner.textContent =
+        'This browser did not expose navigator.getGamepads(). Try Chrome on Android XR / XREAL AURA over HTTPS.';
+    } else {
+      this.wakeBanner.classList.remove('danger');
+      this.wakeBanner.textContent =
+        'Press any button or move a stick to wake the Gamepad API, or click Rescan. If buttons appear in "Last Key" above, your controller is paired in Android Keyboard/HID mode — switch it to X-Input / Xbox mode if possible.';
+    }
+
     if (diag.connected) {
+      const srcPrefix = diag.activeSource === 'xr' ? 'XR' : 'BT';
       this.deviceTitle.textContent = diag.activeId;
-      this.deviceMeta.textContent = `Slot ${diag.activeIndex} · ${diag.mapping} · ${diag.axes.length} axes · ${diag.buttons.length} btns`;
+      this.deviceMeta.textContent = `${srcPrefix} Slot ${diag.activeIndex} · ${diag.mapping} · ${diag.axes.length} axes · ${diag.buttons.length} btns`;
       this.hapticStatus.textContent = diag.hasVibration ? 'Haptics Supported' : 'No Rumble API';
     } else {
       this.deviceTitle.textContent = 'No Bluetooth Controller Detected';
@@ -324,18 +405,41 @@ export class ControllerTester {
       this.hapticStatus.textContent = 'Connect controller';
     }
 
-    // Update multi-slot device summary chips only if count/active changed
-    const devSummary = diag.devices
-      .map((d) => `${d.active ? '*' : ''}${d.index}:${d.id.slice(0, 14)}`)
-      .join('|');
+    // Update clickable multi-slot device selector pills
+    const devSummary = `${diag.pinnedDeviceKey ?? 'auto'}|${diag.devices
+      .map((d) => `${d.active ? '*' : ''}${d.pinned ? '!' : ''}${d.key}:${d.id.slice(0, 14)}`)
+      .join('|')}`;
     if (this.devicesRow.dataset.sig !== devSummary) {
       this.devicesRow.dataset.sig = devSummary;
       this.devicesRow.innerHTML = '';
-      for (const d of diag.devices) {
-        const pill = document.createElement('span');
-        pill.className = `dev-pill${d.active ? ' active' : ''}`;
-        pill.textContent = `Slot ${d.index}: ${d.id.replace(/\(.*\)/g, '').trim().slice(0, 22)} (${d.mapping})`;
-        this.devicesRow.appendChild(pill);
+      if (diag.devices.length > 0) {
+        const autoBtn = document.createElement('button');
+        autoBtn.type = 'button';
+        autoBtn.className = `dev-pill${diag.pinnedDeviceKey === null ? ' active pinned' : ''}`;
+        autoBtn.textContent = 'Auto';
+        autoBtn.title = 'Automatically select whichever controller is active';
+        autoBtn.addEventListener('click', () => {
+          autoBtn.blur();
+          this.callbacks.onSelectDevice(null);
+          this.pushLog('Device selection: Auto (activity-based)');
+        });
+        this.devicesRow.appendChild(autoBtn);
+
+        for (const d of diag.devices) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = `dev-pill${d.active ? ' active' : ''}${d.pinned ? ' pinned' : ''}`;
+          const srcPrefix = d.source === 'xr' ? 'XR' : 'BT';
+          const shortId = d.id.replace(/\(.*\)/g, '').trim().slice(0, 22);
+          pill.textContent = `${srcPrefix} Slot ${d.index}: ${shortId} (${d.mapping})`;
+          pill.title = `Click to pin ${d.id}`;
+          pill.addEventListener('click', () => {
+            pill.blur();
+            this.callbacks.onSelectDevice(d.key);
+            this.pushLog(`Pinned ${srcPrefix} Slot ${d.index}: ${shortId}`);
+          });
+          this.devicesRow.appendChild(pill);
+        }
       }
     }
 
