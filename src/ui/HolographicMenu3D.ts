@@ -22,6 +22,7 @@ export class HolographicMenu3D {
   private perks: readonly SurvivalPerkDef[] = [];
   private waveNumber = 1;
   private selectedIndex = 0;
+  private debugLine = '';
   private lastSig = '';
 
   constructor() {
@@ -54,6 +55,15 @@ export class HolographicMenu3D {
     this.lastSig = '';
   }
 
+  public setDebugLine(line: string): void {
+    if (line === this.debugLine) return;
+    this.debugLine = line;
+    if (this.mode === 'pause') {
+      this.lastSig = '';
+      this.renderPause();
+    }
+  }
+
   public invalidate(): void {
     this.lastSig = '';
     if (this.mode === 'perks') {
@@ -79,7 +89,7 @@ export class HolographicMenu3D {
     this.pauseItems = items;
     this.selectedIndex = selectedIndex;
     this.mesh.visible = true;
-    const sig = `P|${title}|${selectedIndex}|${items.map((i) => `${i.id}:${i.value ?? ''}`).join(',')}`;
+    const sig = `P|${title}|${selectedIndex}|${items.map((i) => `${i.id}:${i.value ?? ''}`).join(',')}|${this.debugLine}`;
     if (sig !== this.lastSig) {
       this.lastSig = sig;
       this.renderPause();
@@ -127,26 +137,27 @@ export class HolographicMenu3D {
     ctx.fillStyle = 'rgba(12, 62, 92, 0.84)';
     ctx.strokeStyle = 'rgba(0, 245, 255, 0.96)';
     ctx.lineWidth = 4;
-    this.roundRect(ctx, 180, 22, w - 360, h - 44, 22);
+    this.roundRect(ctx, 168, 16, w - 336, h - 32, 22);
     ctx.fill();
     ctx.stroke();
 
     // Header
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '900 34px "Orbitron", "Segoe UI", sans-serif';
+    ctx.font = '900 32px "Orbitron", "Segoe UI", sans-serif';
     ctx.shadowColor = '#00f5ff';
     ctx.shadowBlur = 16;
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(this.pauseTitle, w / 2, 74);
+    ctx.fillText(this.pauseTitle, w / 2, 58);
     ctx.shadowBlur = 0;
 
-    // Items (dynamic spacing so 6–7 items fit cleanly above the footer hint)
+    // Items (dynamic spacing so 6–7 items fit cleanly above the footer hint & debug telemetry pill)
     const count = Math.max(1, this.pauseItems.length);
-    const startY = 114;
+    const startY = 96;
+    const bottomReserve = this.debugLine ? 92 : 68;
     const gap = count >= 7 ? 6 : 8;
-    const availH = h - 72 - startY;
-    const rowH = Math.min(48, Math.floor((availH - (count - 1) * gap) / count));
+    const availH = h - bottomReserve - startY;
+    const rowH = Math.min(46, Math.floor((availH - (count - 1) * gap) / count));
     const boxW = w - 440;
     const boxX = 220;
     const selectedFontSize = count >= 7 ? 19 : 22;
@@ -181,9 +192,26 @@ export class HolographicMenu3D {
 
     // Footer controller hint
     ctx.textAlign = 'center';
-    ctx.font = '700 16px "Space Grotesk", "Segoe UI", sans-serif';
+    ctx.font = '700 15px "Space Grotesk", "Segoe UI", sans-serif';
     ctx.fillStyle = '#d4faff';
-    ctx.fillText('Stick / D-Pad Select  ·  A / Enter Confirm  ·  B / Start / Esc Resume', w / 2, h - 42);
+    ctx.fillText(
+      'Stick / D-Pad Select  ·  A / Enter Confirm  ·  B / Start / Esc Resume',
+      w / 2,
+      this.debugLine ? h - 68 : h - 42,
+    );
+
+    if (this.debugLine) {
+      ctx.fillStyle = 'rgba(0, 245, 255, 0.16)';
+      ctx.strokeStyle = 'rgba(0, 245, 255, 0.55)';
+      ctx.lineWidth = 1.5;
+      this.roundRect(ctx, 192, h - 50, w - 384, 24, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = '700 13px "Space Grotesk", monospace';
+      ctx.fillStyle = '#ffe44d';
+      ctx.fillText(this.debugLine.slice(0, 86), w / 2, h - 37);
+    }
 
     this.texture.needsUpdate = true;
   }

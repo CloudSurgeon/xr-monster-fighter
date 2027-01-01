@@ -51,7 +51,11 @@ const SUSPECT_COMPOSITE_ID_RE =
 const HMD_HOST_ID_RE = /\b(xreal|nreal|rokid|viture|rayneo|headset)\b/i;
 
 const NON_CONTROLLER_XR_PROFILE_RE =
-  /hand|pinch|grasp|gaze|transient|screen|touchscreen|viewer|head|fixed-point/i;
+  /\bhand\b|pinch|grasp|transient|touchscreen|viewer|head|fixed-point/i;
+const GAMEPAD_XR_PROFILE_RE =
+  /gamepad|xbox|dualsense|dualshock|playstation|8bitdo|joystick|pro-controller|joy-con/i;
+const TRACKED_CONTROLLER_XR_PROFILE_RE =
+  /thumbstick|touchpad|gamepad|xbox|dualsense|dualshock|playstation|8bitdo|joystick|controller/i;
 
 const AXIS_DELTA_ACTIVITY_THRESHOLD = 0.14;
 const BINDINGS_STORAGE_KEY = 'aura-arena-bindings-v1';
@@ -59,17 +63,24 @@ const BINDINGS_STORAGE_KEY = 'aura-arena-bindings-v1';
 export function isPhysicalXRController(src: XRInputSource): boolean {
   const gp = src?.gamepad;
   if (!gp) return false;
-  if (src.targetRayMode !== 'tracked-pointer') return false;
+  if (src.targetRayMode === 'transient-pointer') return false;
   if ('hand' in src && Boolean((src as { hand?: unknown }).hand)) return false;
 
   const profiles = src.profiles ?? [];
   if (profiles.some((p) => NON_CONTROLLER_XR_PROFILE_RE.test(p))) return false;
   if (gp.axes.length < 2 || gp.buttons.length < 4) return false;
 
-  if (profiles.length === 0) {
-    return gp.axes.length >= 4 && gp.buttons.length >= 4;
+  if (src.targetRayMode === 'tracked-pointer') {
+    if (profiles.length === 0) {
+      return gp.axes.length >= 4 && gp.buttons.length >= 4;
+    }
+    return profiles.some((p) => TRACKED_CONTROLLER_XR_PROFILE_RE.test(p));
   }
-  return profiles.some((p) => /thumbstick|touchpad/i.test(p));
+
+  return (
+    profiles.some((p) => GAMEPAD_XR_PROFILE_RE.test(p)) ||
+    (gp.axes.length >= 2 && gp.buttons.length >= 8)
+  );
 }
 
 function loadStoredBindings(): GamepadBindings {
@@ -331,6 +342,8 @@ export class InputManager {
 
   private connectedEventCount = 0;
   private lastDebugLine = 'SRC:none | AX:0.0,0.0 | DP:- | BTN:- | KEY:-';
+  private currentXRSession: XRSession | null = null;
+  private androidCancelQueued = false;
   private readonly eventGamepads = new Map<number, Gamepad>();
   private readonly prevAxesByKey = new Map<string, number[]>();
   private readonly restAxesByKey = new Map<string, number[]>();
@@ -471,6 +484,7 @@ export class InputManager {
   }
 
   public rescanGamepads(xrSession: XRSession | null = null): GamepadDiagnosticsSnapshot {
+    this.currentXRSession = xrSession;
     const collected = this.collectInputs(xrSession);
     const active = this.selectCandidate(collected.candidates);
     this.applyActiveCandidate(active);
@@ -508,14 +522,10 @@ export class InputManager {
         labels.push(label);
       }
     }
-    if (this.lastActiveGamepad) {
-      const restKey = diag.activeKey ?? '';
-      const hat = this.readHatDpad(this.lastActiveGamepad, this.restAxesByKey.get(restKey));
-      if (hat.up && !labels.includes('↑')) labels.push('↑');
-      if (hat.down && !labels.includes('↓')) labels.push('↓');
-      if (hat.left && !labels.includes('←')) labels.push('←');
-      if (hat.right && !labels.includes('→')) labels.push('→');
-    }
+    if (diag.decodedDpad.up && !labels.includes('↑')) labels.push('↑');
+    if (diag.decodedDpad.down && !labels.includes('↓')) labels.push('↓');
+    if (diag.decodedDpad.left && !labels.includes('←')) labels.push('←');
+    if (diag.decodedDpad.right && !labels.includes('→')) labels.push('→');
     if (!this.gamepadConnected || labels.length === 0) {
       for (const k of diag.activeKeys) {
         if (labels.length >= 6) break;
@@ -642,9 +652,12 @@ export class InputManager {
     this.selectHoldTimer = 0;
     this.startHoldTriggered = false;
     this.selectHoldTriggered = false;
+    this.androidCancelQueued = false;
 
-    const usablePads = this.collectInputs(null).candidates.filter((c) => this.isUsableBtGamepad(c));
-    if (usablePads.length > 0) {
+    const collected = this.collectInputs(this.currentXRSession);
+    const usablePads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
+    const xrPads = collected.candidates.filter((c) => c.source === 'xr');
+    if (usablePads.length > 0 || xrPads.length > 0) {
       let startNow = false;
       let selectNow = false;
       let lightNow = false;
@@ -654,6 +667,13 @@ export class InputManager {
         selectNow = selectNow || this.isCandidateButtonPressed(c, this.bindings.select);
         lightNow = lightNow || this.isCandidateButtonPressed(c, this.bindings.light);
         dashNow = dashNow || this.isCandidateButtonPressed(c, this.bindings.dash);
+      }
+      for (const xr of xrPads) {
+        const xrState = this.readXrCandidateInputs(xr);
+        startNow = startNow || xrState.start;
+        selectNow = selectNow || xrState.select;
+        lightNow = lightNow || xrState.light;
+        dashNow = dashNow || xrState.dash;
       }
       this.prevButtons.light = lightNow;
       this.prevButtons.dash = dashNow;
@@ -687,6 +707,7 @@ export class InputManager {
     xrSession: XRSession | null = null,
     enablePlayer2: boolean = false,
   ): InputPollResult {
+    this.currentXRSession = xrSession;
     this.dpadKeyPulseTimers.ArrowUp = Math.max(0, this.dpadKeyPulseTimers.ArrowUp - dt);
     this.dpadKeyPulseTimers.ArrowDown = Math.max(0, this.dpadKeyPulseTimers.ArrowDown - dt);
     this.dpadKeyPulseTimers.ArrowLeft = Math.max(0, this.dpadKeyPulseTimers.ArrowLeft - dt);
@@ -752,26 +773,28 @@ export class InputManager {
         let xrStickX = 0;
         let xrStickY = 0;
         for (const c of xrCandidates) {
-          const pad = c.gamepad;
-          const stickRaw = this.extractXRStick(pad);
-          const stick = applyRadialDeadzone(stickRaw.x, stickRaw.y, this.deadzone);
+          const xrState = this.readXrCandidateInputs(c);
+          const stick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
           xrStickX += stick.x;
           xrStickY += stick.y;
-
-          light = light || this.isPressed(pad, 0);
-          block = block || this.isPressed(pad, 1);
-          if (pad.buttons.length > 4) {
-            select = select || this.isPressed(pad, 2);
+          if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
+            rightStick = applyRadialDeadzone(xrState.rightRaw.x, xrState.rightRaw.y, this.deadzone);
           }
-          specialR1 = specialR1 || this.isPressed(pad, 3);
-          heavy = heavy || this.isPressed(pad, 4);
-          dash = dash || this.isPressed(pad, 5);
 
-          const xrDpad = this.readGamepadDpad(pad, this.restAxesByKey.get(c.key));
-          dpadUp = dpadUp || xrDpad.up;
-          dpadDown = dpadDown || xrDpad.down;
-          dpadLeft = dpadLeft || xrDpad.left;
-          dpadRight = dpadRight || xrDpad.right;
+          light = light || xrState.light;
+          dash = dash || xrState.dash;
+          heavy = heavy || xrState.heavy;
+          specialY = specialY || xrState.specialY;
+          block = block || xrState.block;
+          specialR1 = specialR1 || xrState.specialR1;
+          select = select || xrState.select;
+          start = start || xrState.start;
+          l3 = l3 || xrState.l3;
+
+          dpadUp = dpadUp || xrState.dpad.up;
+          dpadDown = dpadDown || xrState.dpad.down;
+          dpadLeft = dpadLeft || xrState.dpad.left;
+          dpadRight = dpadRight || xrState.dpad.right;
         }
 
         // Still honor paired Bluetooth gamepad buttons, D-pad & stick while an XR input source is active
@@ -817,7 +840,9 @@ export class InputManager {
         rawZ += xrStickY;
         stickNavX = xrStickX;
         stickNavY = xrStickY;
-        rightStick = { x: xrStickX, y: xrStickY };
+        if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
+          rightStick = { x: xrStickX, y: xrStickY };
+        }
       } else {
         const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
         const hasNonSuspectBtPad = usableBtPads.some((c) => !this.isSuspectComposite(c));
@@ -878,6 +903,33 @@ export class InputManager {
             dpadDown = dpadDown || otherDpad.down;
             dpadLeft = dpadLeft || otherDpad.left;
             dpadRight = dpadRight || otherDpad.right;
+          }
+
+          // Bidirectional merge: honor OpenXR-bridged XRInputSource gamepads even when gp:* stays active
+          const xrCandidates = collected.candidates.filter(
+            (c) => c.source === 'xr' && c.key !== active.key,
+          );
+          for (const xrCand of xrCandidates) {
+            const xrState = this.readXrCandidateInputs(xrCand);
+            const xrStick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
+            mergedStickX += xrStick.x;
+            mergedStickY += xrStick.y;
+            if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
+              rightStick = applyRadialDeadzone(xrState.rightRaw.x, xrState.rightRaw.y, this.deadzone);
+            }
+            light = light || xrState.light;
+            dash = dash || xrState.dash;
+            heavy = heavy || xrState.heavy;
+            specialY = specialY || xrState.specialY;
+            block = block || xrState.block;
+            specialR1 = specialR1 || xrState.specialR1;
+            select = select || xrState.select;
+            start = start || xrState.start;
+            l3 = l3 || xrState.l3;
+            dpadUp = dpadUp || xrState.dpad.up;
+            dpadDown = dpadDown || xrState.dpad.down;
+            dpadLeft = dpadLeft || xrState.dpad.left;
+            dpadRight = dpadRight || xrState.dpad.right;
           }
         }
 
@@ -1120,7 +1172,7 @@ export class InputManager {
     this.lastDebugLine = this.buildCompactDebugLine(collected, active, curNavX, curNavY);
 
     const navConfirm = !suspendGameplay && (gpLightPressed || this.keyEnterQueued || this.keyLightQueued);
-    const navBack = !suspendGameplay && (gpDashPressed || this.keyEscapeQueued);
+    const navBack = !suspendGameplay && (gpDashPressed || this.keyEscapeQueued || this.androidCancelQueued);
     const startTapped = !suspendGameplay && (gpStartTapped || this.keyStartQueued);
     const pausePressed = !suspendGameplay && !placementActive && (startTapped || this.keyEscapeQueued);
 
@@ -1151,7 +1203,7 @@ export class InputManager {
 
       if (placementActive) {
         confirmPressed = gpLightPressed || this.keyEnterQueued;
-        cancelPressed = gpDashPressed || this.keyEscapeQueued;
+        cancelPressed = gpDashPressed || this.keyEscapeQueued || this.androidCancelQueued;
         this.consumeBuffers();
       } else {
         let keyX = 0;
@@ -1286,6 +1338,7 @@ export class InputManager {
     this.p2KeyDashQueued = false;
     this.p2KeyBlockJustPressed = false;
     this.p2KeySpecialQueued = false;
+    this.androidCancelQueued = false;
     this.dpadUnpolledKeyDowns.clear();
 
     return {
@@ -1350,18 +1403,82 @@ export class InputManager {
     return `XR${hand} (${profile}) #${index}`;
   }
 
-  private extractXRStick(gp: Gamepad): DeadzoneVec2 {
+  private extractXRStick(gp: Gamepad, restAxes?: readonly number[]): DeadzoneVec2 {
+    const padX = gp.axes[0] ?? 0;
+    const padY = gp.axes[1] ?? 0;
     if (gp.axes.length >= 4) {
+      if ((restAxes?.[2] ?? 0) < -0.85 && (restAxes?.[3] ?? 0) < -0.85) {
+        return { x: padX, y: padY };
+      }
       const thumbX = gp.axes[2] ?? 0;
       const thumbY = gp.axes[3] ?? 0;
-      const padX = gp.axes[0] ?? 0;
-      const padY = gp.axes[1] ?? 0;
+      if (gp.mapping === 'standard' || gp.buttons.length >= 10) {
+        if (Math.hypot(padX, padY) >= this.deadzone || gp.mapping !== 'xr-standard') {
+          return { x: padX, y: padY };
+        }
+      }
       if (Math.hypot(thumbX, thumbY) >= Math.hypot(padX, padY)) {
         return { x: thumbX, y: thumbY };
       }
-      return { x: padX, y: padY };
     }
-    return { x: gp.axes[0] ?? 0, y: gp.axes[1] ?? 0 };
+    return { x: padX, y: padY };
+  }
+
+  private readXrCandidateInputs(c: GamepadCandidate): {
+    stickRaw: DeadzoneVec2;
+    rightRaw: DeadzoneVec2;
+    dpad: { up: boolean; down: boolean; left: boolean; right: boolean };
+    light: boolean;
+    dash: boolean;
+    heavy: boolean;
+    specialY: boolean;
+    block: boolean;
+    specialR1: boolean;
+    select: boolean;
+    start: boolean;
+    l3: boolean;
+  } {
+    const pad = c.gamepad;
+    const rest = this.restAxesByKey.get(c.key);
+    const stickRaw = this.extractXRStick(pad, rest);
+    const dpad = this.readGamepadDpad(pad, rest);
+
+    if (pad.mapping === 'standard' || pad.buttons.length >= 10) {
+      const b = this.bindings;
+      const pair23Trigger = (rest?.[2] ?? 0) < -0.85 && (rest?.[3] ?? 0) < -0.85;
+      const rightRaw = pair23Trigger
+        ? { x: 0, y: 0 }
+        : { x: pad.axes[2] ?? 0, y: pad.axes[3] ?? 0 };
+      return {
+        stickRaw,
+        rightRaw,
+        dpad,
+        light: this.isPressed(pad, b.light),
+        dash: this.isPressed(pad, b.dash),
+        heavy: this.isPressed(pad, b.heavy),
+        specialY: this.isPressed(pad, b.specialAlt),
+        block: this.isPressed(pad, b.block),
+        specialR1: this.isPressed(pad, b.special),
+        select: this.isPressed(pad, b.select),
+        start: this.isPressed(pad, b.start),
+        l3: this.isPressed(pad, b.place),
+      };
+    }
+
+    return {
+      stickRaw,
+      rightRaw: stickRaw,
+      dpad,
+      light: this.isPressed(pad, 0),
+      block: this.isPressed(pad, 1),
+      select: pad.buttons.length > 4 && this.isPressed(pad, 2),
+      specialR1: this.isPressed(pad, 3),
+      heavy: this.isPressed(pad, 4),
+      dash: this.isPressed(pad, 5),
+      specialY: false,
+      start: false,
+      l3: false,
+    };
   }
 
   private applyActiveCandidate(active: GamepadCandidate | null): void {
@@ -1739,12 +1856,22 @@ export class InputManager {
     }
 
     if (!active && !isSuspect) {
-      const isXR = gp.mapping === 'xr-standard' && gp.axes.length >= 4;
-      const sxIdx = isXR ? 2 : 0;
-      const syIdx = isXR ? 3 : 1;
-      if (Math.abs(rest[sxIdx] ?? 0) < 0.25 && Math.abs(rest[syIdx] ?? 0) < 0.25) {
-        const mag = Math.hypot(gp.axes[sxIdx] ?? 0, gp.axes[syIdx] ?? 0);
-        if (mag > Math.max(this.deadzone, 0.25) && mag <= 1.45) {
+      const stickThreshold = Math.max(this.deadzone, 0.25);
+      if (Math.abs(rest[0] ?? 0) < 0.25 && Math.abs(rest[1] ?? 0) < 0.25) {
+        const mag01 = Math.hypot(gp.axes[0] ?? 0, gp.axes[1] ?? 0);
+        if (mag01 > stickThreshold && mag01 <= 1.45) {
+          active = true;
+        }
+      }
+      if (
+        !active &&
+        (c.source === 'xr' || gp.mapping === 'xr-standard') &&
+        gp.axes.length >= 4 &&
+        Math.abs(rest[2] ?? 0) < 0.25 &&
+        Math.abs(rest[3] ?? 0) < 0.25
+      ) {
+        const mag23 = Math.hypot(gp.axes[2] ?? 0, gp.axes[3] ?? 0);
+        if (mag23 > stickThreshold && mag23 <= 1.45) {
           active = true;
         }
       }
@@ -1886,30 +2013,34 @@ export class InputManager {
       ? `${active.key}(${active.gamepad.mapping || 'raw'})[${collected.candidates.length}]`
       : `none[${collected.candidates.length}/${collected.xrInputSources.length}xr]`;
 
+    const inspectPads: GamepadCandidate[] = active ? [active] : [];
+    for (const c of collected.candidates) {
+      if (c !== active && (this.isUsableBtGamepad(c) || c.source === 'xr')) {
+        inspectPads.push(c);
+      }
+    }
+
     const axisItems: string[] = [];
-    if (active) {
-      const axes = active.gamepad.axes;
+    for (const c of inspectPads) {
+      const prefix = c === active ? '' : `${c.key}:`;
+      const axes = c.gamepad.axes;
       for (let i = 0; i < axes.length && axisItems.length < 4; i += 1) {
         const v = axes[i] ?? 0;
         if (Math.abs(v) > 0.25) {
-          axisItems.push(`${i}:${v.toFixed(1)}`);
+          axisItems.push(`${prefix}${i}:${v.toFixed(1)}`);
         }
       }
-      if (axisItems.length === 0 && axes.length > 0) {
-        const a0 = (axes[0] ?? 0).toFixed(1);
-        const a1 = (axes[1] ?? 0).toFixed(1);
-        axisItems.push(`${a0},${a1}`);
-      }
+    }
+    if (axisItems.length === 0 && active && active.gamepad.axes.length > 0) {
+      const a0 = (active.gamepad.axes[0] ?? 0).toFixed(1);
+      const a1 = (active.gamepad.axes[1] ?? 0).toFixed(1);
+      axisItems.push(`${a0},${a1}`);
     }
     const axPart = axisItems.length > 0 ? axisItems.join(',') : '-';
 
     const dpDirs = `${navY < 0 ? 'U' : ''}${navY > 0 ? 'D' : ''}${navX < 0 ? 'L' : ''}${navX > 0 ? 'R' : ''}` || '-';
 
     const btns: string[] = [];
-    const inspectPads: GamepadCandidate[] = active ? [active] : [];
-    for (const c of collected.candidates) {
-      if (c !== active && this.isUsableBtGamepad(c)) inspectPads.push(c);
-    }
     for (const c of inspectPads) {
       const prefix = c === active ? '' : `${c.key}:`;
       for (let i = 0; i < c.gamepad.buttons.length && btns.length < 5; i += 1) {
@@ -1922,8 +2053,12 @@ export class InputManager {
 
     const k = this.lastKeyEvent;
     const keyPart = k ? `${k.key}/${k.keyCode}` : '-';
+    const xrPart =
+      collected.xrInputSources.length > 0
+        ? ` | XR:${collected.xrInputSources.map((s) => `${s.targetRayMode}:${s.axesCount}a/${s.buttonsCount}b`).join(',')}`
+        : '';
 
-    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}`;
+    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}${xrPart}`;
   }
 
   private getActiveAndroidActions(): string[] {
@@ -2010,6 +2145,7 @@ export class InputManager {
       right: this.isArrowDown('ArrowRight'),
     };
     const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
+    const xrCandidates = collected.candidates.filter((c) => c.source === 'xr');
     if (active) {
       const d = this.readCandidateDpad(active);
       decodedDpad.up = decodedDpad.up || d.up;
@@ -2020,6 +2156,14 @@ export class InputManager {
         for (const other of usableBtPads) {
           if (other.key === active.key) continue;
           const od = this.readCandidateDpad(other);
+          decodedDpad.up = decodedDpad.up || od.up;
+          decodedDpad.down = decodedDpad.down || od.down;
+          decodedDpad.left = decodedDpad.left || od.left;
+          decodedDpad.right = decodedDpad.right || od.right;
+        }
+        for (const other of xrCandidates) {
+          if (other.key === active.key) continue;
+          const od = this.readGamepadDpad(other.gamepad, this.restAxesByKey.get(other.key));
           decodedDpad.up = decodedDpad.up || od.up;
           decodedDpad.down = decodedDpad.down || od.down;
           decodedDpad.left = decodedDpad.left || od.left;
@@ -2048,7 +2192,7 @@ export class InputManager {
     const isXRStick = active.source === 'xr' || activeGp.mapping === 'xr-standard';
     const hasNonSuspectBtPad = usableBtPads.some((c) => !this.isSuspectComposite(c));
     let leftRaw = isXRStick
-      ? this.extractXRStick(activeGp)
+      ? this.extractXRStick(activeGp, this.restAxesByKey.get(active.key))
       : this.preferredDeviceKey !== null ||
           this.canReadCandidateLeftStick(active, hasNonSuspectBtPad)
         ? { x: activeGp.axes[0] ?? 0, y: activeGp.axes[1] ?? 0 }
@@ -2064,6 +2208,15 @@ export class InputManager {
         if (omag > bestMag) {
           bestMag = omag;
           leftRaw = { x: ox, y: oy };
+        }
+      }
+      for (const other of xrCandidates) {
+        if (other.key === active.key) continue;
+        const oStick = this.extractXRStick(other.gamepad, this.restAxesByKey.get(other.key));
+        const omag = Math.hypot(oStick.x, oStick.y);
+        if (omag > bestMag) {
+          bestMag = omag;
+          leftRaw = oStick;
         }
       }
     }
@@ -2083,6 +2236,9 @@ export class InputManager {
     } else {
       const mergePads: GamepadCandidate[] = [active];
       for (const other of usableBtPads) {
+        if (other.key !== active.key) mergePads.push(other);
+      }
+      for (const other of xrCandidates) {
         if (other.key !== active.key) mergePads.push(other);
       }
       let maxButtons = 0;
@@ -2240,9 +2396,8 @@ export class InputManager {
       }
     }
 
-    const codeUnidentified = code === '' || code === 'Unidentified';
     const keyUnidentified = key === '' || key === 'Unidentified';
-    if (!codeUnidentified || !keyUnidentified) {
+    if (!keyUnidentified || code.startsWith('Key') || code.startsWith('Digit') || code.startsWith('Numpad')) {
       return null;
     }
 
@@ -2379,6 +2534,7 @@ export class InputManager {
             break;
           case 'dash':
             this.keyDashQueued = true;
+            this.androidCancelQueued = true;
             break;
           case 'block':
             this.keyBlockJustPressed = true;

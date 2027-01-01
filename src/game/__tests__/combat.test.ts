@@ -2307,6 +2307,244 @@ describe('D-pad gameplay & AR arbitration', () => {
       }
     }
   });
+
+  it('accepts OpenXR-bridged Bluetooth gamepads, merges frozen gp axes with live XR axes/D-pad, and includes XR telemetry', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+    const identity = new Quaternion();
+    const mgr = new InputManager();
+
+    const makeButtons = (count: number, pressedIndices: number[] = []) =>
+      Array.from({ length: count }, (_, i) => {
+        const pressed = pressedIndices.includes(i);
+        return { pressed, touched: pressed, value: pressed ? 1 : 0 };
+      });
+
+    const handSource = {
+      handedness: 'right',
+      targetRayMode: 'tracked-pointer',
+      profiles: ['generic-hand-select-grasp'],
+      hand: {},
+      gamepad: makeTestPad({ index: 0, id: '', mapping: 'xr-standard', axes: [0, 0, 0, 0], buttons: makeButtons(2, [0]) }),
+    } as unknown as XRInputSource;
+    const gazeTrigger = {
+      handedness: 'none',
+      targetRayMode: 'gaze',
+      profiles: ['generic-trigger'],
+      gamepad: makeTestPad({ index: 1, id: '', mapping: 'xr-standard', axes: [0, 0, 0, 0], buttons: makeButtons(4, [0]) }),
+    } as unknown as XRInputSource;
+    const transientSource = {
+      handedness: 'none',
+      targetRayMode: 'transient-pointer',
+      profiles: ['generic-touchscreen'],
+      gamepad: makeTestPad({ index: 2, id: '', mapping: 'xr-standard', axes: [0, 0, 0, 0], buttons: makeButtons(4, [0]) }),
+    } as unknown as XRInputSource;
+    const makeOpenXrPad = (axes: number[], pressedButtons: number[] = []) =>
+      ({
+        handedness: 'none',
+        targetRayMode: 'gaze',
+        profiles: ['microsoft-xbox-controller'],
+        gamepad: makeTestPad({
+          index: 3,
+          id: 'Xbox Wireless Controller',
+          mapping: 'standard',
+          axes,
+          buttons: makeButtons(16, pressedButtons),
+        }),
+      }) as unknown as XRInputSource;
+
+    const restXrPad = makeOpenXrPad([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(isPhysicalXRController(handSource)).toBe(false);
+    expect(isPhysicalXRController(gazeTrigger)).toBe(false);
+    expect(isPhysicalXRController(transientSource)).toBe(false);
+    expect(isPhysicalXRController(restXrPad)).toBe(true);
+
+    try {
+      const xrealIdle = makeTestPad({
+        index: 0,
+        id: 'XREAL XREAL AURA',
+        mapping: '',
+        axes: [0, 0, 0, 0, 0, 0],
+        buttons: makeButtons(16),
+      });
+      const btIdle = makeTestPad({
+        index: 1,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        axes: [0, 0, 0, 0, 0, 0, 0, 0],
+        buttons: makeButtons(16),
+      });
+
+      // Wake gp:1 on 2D screen before entering AR
+      pads = [xrealIdle, btIdle];
+      const preAr = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(preAr.gamepadConnected).toBe(true);
+      expect(mgr.getDiagnostics().activeKey).toBe('gp:1');
+
+      // Enter AR with rest XR pad: zero phantom attacks or movement
+      const idleXR = { inputSources: [handSource, gazeTrigger, transientSource, restXrPad] } as unknown as XRSession;
+      const arRest = mgr.poll(0.016, identity, identity, false, false, idleXR);
+      expect(arRest.fighterInput.lightPressed).toBe(false);
+      expect(arRest.fighterInput.heavyPressed).toBe(false);
+      expect(arRest.fighterInput.dashPressed).toBe(false);
+      expect(arRest.fighterInput.blockHeld).toBe(false);
+      expect(arRest.fighterInput.specialPressed).toBe(false);
+      expect(Math.hypot(arRest.fighterInput.moveX, arRest.fighterInput.moveZ)).toBeCloseTo(0, 3);
+      expect(mgr.getCompactDebugLine()).toContain('XR:');
+
+      // Hold A (button 0) on gp:1 so gp:1 stays active with frozen axes while XR pad sends stick right (axes[0] = 1)
+      const btHoldA = makeTestPad({
+        index: 1,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        axes: [0, 0, 0, 0, 0, 0, 0, 0],
+        buttons: makeButtons(16, [0]),
+      });
+      pads = [xrealIdle, btHoldA];
+      const stickXR = {
+        inputSources: [handSource, gazeTrigger, transientSource, makeOpenXrPad([1, 0, 0, 0, 0, 0, 0, 0])],
+      } as unknown as XRSession;
+      const arStick = mgr.poll(0.016, identity, identity, false, false, stickXR);
+      expect(mgr.getDiagnostics().activeKey).toBe('gp:1');
+      expect(arStick.fighterInput.moveX).toBeGreaterThan(0.8);
+      expect(arStick.navRight).toBe(true);
+      expect(mgr.getCompactDebugLine()).toContain('xr:3:0:1.0');
+
+      // XR pad hat D-pad Up (axes[7] = -1) while gp:1 stays active with frozen axes
+      const hatXR = {
+        inputSources: [handSource, gazeTrigger, transientSource, makeOpenXrPad([0, 0, 0, 0, 0, 0, 0, -1])],
+      } as unknown as XRSession;
+      const arHat = mgr.poll(0.016, identity, identity, false, false, hatXR);
+      expect(mgr.getDiagnostics().activeKey).toBe('gp:1');
+      expect(arHat.fighterInput.moveZ).toBeLessThan(-0.8);
+      expect(arHat.navUp).toBe(true);
+      expect(mgr.getDiagnostics().decodedDpad.up).toBe(true);
+
+      // XR pad D-pad Down button (buttons[13]) while gp:1 stays active with frozen axes
+      const dpadBtnXR = {
+        inputSources: [handSource, gazeTrigger, transientSource, makeOpenXrPad([0, 0, 0, 0, 0, 0, 0, 0], [13])],
+      } as unknown as XRSession;
+      const arBtn = mgr.poll(0.016, identity, identity, false, false, dpadBtnXR);
+      expect(mgr.getDiagnostics().activeKey).toBe('gp:1');
+      expect(arBtn.fighterInput.moveZ).toBeGreaterThan(0.8);
+      expect(arBtn.navDown).toBe(true);
+      expect(mgr.getDiagnostics().decodedDpad.down).toBe(true);
+    } finally {
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('routes Android GamepadB keyCode 97 to navBack and placement cancelPressed while Space does not trigger navBack', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      isSecureContext: true,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    const emit = (type: string, ev: { key: string; code: string; keyCode: number }) => {
+      for (const cb of listeners.get(type) ?? []) {
+        cb({ ...ev, repeat: false, target: null, preventDefault: () => undefined });
+      }
+    };
+
+    const mgr = new InputManager();
+    const identity = new Quaternion();
+    try {
+      emit('keydown', { key: ' ', code: 'Space', keyCode: 32 });
+      const spaceRes = mgr.poll(0.016, identity, identity, false, false);
+      expect(spaceRes.navBack).toBe(false);
+      expect(spaceRes.fighterInput.dashPressed).toBe(true);
+      emit('keyup', { key: ' ', code: 'Space', keyCode: 32 });
+
+      emit('keydown', { key: 'Unidentified', code: 'ButtonB', keyCode: 97 });
+      const bNav = mgr.poll(0.016, identity, identity, false, false);
+      expect(bNav.navBack).toBe(true);
+
+      emit('keydown', { key: 'Unidentified', code: 'ButtonB', keyCode: 97 });
+      const bPlace = mgr.poll(0.016, identity, identity, true, false);
+      expect(bPlace.cancelPressed).toBe(true);
+    } finally {
+      mgr.dispose();
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+  });
+
+  it('renders HolographicMenu3D with 7 AR pause items and live debugLine telemetry pill', () => {
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const drawnTexts: string[] = [];
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        clearRect: () => undefined,
+        fillRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        quadraticCurveTo: () => undefined,
+        closePath: () => undefined,
+        fill: () => undefined,
+        stroke: () => undefined,
+        fillText: (text: string) => {
+          drawnTexts.push(text);
+        },
+      }),
+    };
+    (globalThis as { document?: unknown }).document = {
+      createElement: () => fakeCanvas,
+    };
+
+    try {
+      const menu = new HolographicMenu3D();
+      const debugLine = 'SRC:gp:1(standard)[2] | AX:0.0,0.0 | DP:- | BTN:- | KEY:- | XR:gaze:8a/16b';
+      menu.setDebugLine(debugLine);
+      menu.showPause(
+        [
+          { id: 'resume', label: 'RESUME' },
+          { id: 'rematch', label: 'RESTART MATCH' },
+          { id: 'arena', label: 'ARENA', value: 'AURA DECK' },
+          { id: 'place', label: 'PLACE & SCALE' },
+          { id: 'inputs', label: 'HUD INPUTS', value: 'ON' },
+          { id: 'exit-ar', label: 'EXIT AR (2D)' },
+          { id: 'menu', label: 'MAIN MENU' },
+        ],
+        5,
+      );
+      expect(menu.mesh.visible).toBe(true);
+      expect(drawnTexts).toContain('▸ EXIT AR (2D)');
+      expect(drawnTexts.some((t) => t.startsWith('SRC:gp:1') && t.includes('XR:gaze:8a/16b'))).toBe(true);
+      menu.dispose();
+    } finally {
+      if (origDoc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDoc;
+      }
+    }
+  });
 });
 
 
