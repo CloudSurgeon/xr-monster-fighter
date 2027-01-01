@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AssetPipeline } from '../assets/AssetPipeline';
 import { Arena, clampArenaScale } from '../scene/Arena';
 import { PlacementController } from '../scene/PlacementController';
 import { VfxSystem } from '../scene/VfxSystem';
@@ -120,6 +122,7 @@ export interface GameEngineCallbacks {
   onNotice?: (message: string) => void;
   onDiagnostics?: (diag: GamepadDiagnosticsSnapshot) => void;
   onMenuNav?: (nav: Pick<InputPollResult, 'navUp' | 'navDown' | 'navLeft' | 'navRight' | 'navConfirm' | 'navBack'>) => void;
+  onAssetsChange?: () => void;
 }
 
 const DUMMY_ORDER: TrainingDummyBehavior[] = [
@@ -131,6 +134,7 @@ const DUMMY_ORDER: TrainingDummyBehavior[] = [
 ];
 
 export class GameEngine {
+  public readonly assets = new AssetPipeline();
   private readonly container: HTMLElement;
   private readonly callbacks: GameEngineCallbacks;
 
@@ -138,6 +142,9 @@ export class GameEngine {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly controls: OrbitControls;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private readonly envRT: THREE.WebGLRenderTarget;
+  private unsubscribeAssets: (() => void) | null = null;
 
   private readonly arena: Arena;
   private readonly placement: PlacementController;
@@ -263,6 +270,12 @@ export class GameEngine {
 
     container.appendChild(this.renderer.domElement);
 
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    // Keep scene.background null so Micro-OLED optical see-through lenses stay fully transparent
+    this.scene.background = null;
+
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, ARENA_DEFAULT_HEIGHT + 0.09, -ARENA_DEFAULT_DISTANCE);
     this.controls.enableDamping = true;
@@ -292,6 +305,7 @@ export class GameEngine {
     this.arena.group.add(this.vfx.group);
 
     this.floatingHud = new FloatingHud();
+    this.floatingHud.setPortraitResolver((key) => this.assets.getPortraitSource(key));
     this.arena.group.add(this.floatingHud.mesh);
     this.arena.group.add(this.holoMenu.mesh);
 
@@ -310,6 +324,12 @@ export class GameEngine {
       this.aiRig.audioAnchor,
       this.arena.group,
     );
+
+    this.unsubscribeAssets = this.assets.onChange(() => {
+      this.applyLoadedAssets();
+      this.callbacks.onAssetsChange?.();
+    });
+    void this.assets.loadManifest();
 
     this.playerRig.syncFromFighter(this.player, 0, 0);
     this.aiRig.syncFromFighter(this.ai, 0, 0);
@@ -333,14 +353,40 @@ export class GameEngine {
     });
   }
 
+  private applyLoadedAssets(): void {
+    this.floatingHud.invalidate();
+    const pModel = this.assets.getModel(this.playerMonsterKey);
+    if (pModel) this.playerRig.attachCustomModel(pModel);
+    const aModel = this.assets.getModel(this.aiMonsterKey);
+    if (aModel) this.aiRig.attachCustomModel(aModel);
+
+    const floorTex =
+      this.arenaTheme === 'magma-caldera'
+        ? this.assets.getTexture('arenaMagma') ?? this.assets.getTexture('arenaHex')
+        : this.assets.getTexture('arenaHex');
+    this.arena.setCustomFloorTexture(floorTex);
+    this.arena.setCustomCrackTexture(this.assets.getTexture('impactCrack'));
+    this.vfx.setCustomSlashTexture(this.assets.getTexture('slashArc'));
+
+    const audioUrls = this.assets.getAudioUrls();
+    if (Object.keys(audioUrls).length > 0) {
+      void this.audio.loadAnnouncerClips(audioUrls);
+    }
+  }
+
   public dispose(): void {
     this.renderer.setAnimationLoop(null);
     window.removeEventListener('resize', this.onResizeBound);
+    this.unsubscribeAssets?.();
+    this.unsubscribeAssets = null;
+    this.assets.dispose();
     this.inputManager.dispose();
     this.music.dispose();
     this.holoMenu.dispose();
     this.playerRig.dispose();
     this.aiRig.dispose();
+    this.envRT.dispose();
+    this.pmremGenerator.dispose();
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
@@ -392,8 +438,12 @@ export class GameEngine {
     this.playerRig.dispose();
     this.aiRig.dispose();
     this.playerRig = new MonsterRig('player', this.playerMonsterKey, this.arena.group);
+    const pModel = this.assets.getModel(this.playerMonsterKey);
+    if (pModel) this.playerRig.attachCustomModel(pModel);
     this.arena.group.add(this.playerRig.root);
     this.aiRig = new MonsterRig('ai', this.aiMonsterKey, this.arena.group);
+    const aModel = this.assets.getModel(this.aiMonsterKey);
+    if (aModel) this.aiRig.attachCustomModel(aModel);
     this.arena.group.add(this.aiRig.root);
     this.audio.reattachEntityAnchors(this.playerRig.audioAnchor, this.aiRig.audioAnchor);
     this.playerRig.syncFromFighter(this.player, 0, this.elapsedTime);
@@ -404,6 +454,11 @@ export class GameEngine {
     this.ensureAudioUnlocked();
     this.arenaTheme = key;
     this.arena.setTheme(key);
+    const floorTex =
+      key === 'magma-caldera'
+        ? this.assets.getTexture('arenaMagma') ?? this.assets.getTexture('arenaHex')
+        : this.assets.getTexture('arenaHex');
+    this.arena.setCustomFloorTexture(floorTex);
     this.arena.triggerCalibrationPulse();
     this.audio.play('uiMove', 'arena', 0.55);
     this.emitSnapshot();
@@ -1165,10 +1220,16 @@ export class GameEngine {
     this.audio.play('roundBell', 'arena', 0.78);
     if (this.ai.isBoss) {
       this.audio.play('bossPhase', 'ai', 0.72);
+      this.audio.playAnnouncer('bossIntro', 0.92);
     } else if (this.roundNumber === 1) {
       this.audio.play('roarPlayer', 'player', 0.55);
+      this.audio.playAnnouncer('round1', 0.92);
+    } else if (this.roundNumber === 2) {
+      this.audio.play('roarAI', 'ai', 0.65);
+      this.audio.playAnnouncer('round2', 0.92);
     } else {
       this.audio.play('roarAI', 'ai', 0.65);
+      this.audio.playAnnouncer('finalRound', 0.92);
     }
   }
 
@@ -1455,6 +1516,7 @@ export class GameEngine {
       this.arena.setDangerZones([]);
       if (this.phaseTimer <= 0.45 && this.banner?.text !== 'FIGHT!') {
         this.setBanner('FIGHT!', '#ffe44d', 0.85);
+        this.audio.playAnnouncer('fight', 0.92);
       }
       if (this.phaseTimer <= 0) {
         this.phase = 'fighting';
@@ -1700,6 +1762,14 @@ export class GameEngine {
 
     this.playerRig.syncFromFighter(this.player, rawDt, this.elapsedTime);
     this.aiRig.syncFromFighter(this.ai, rawDt, this.elapsedTime);
+    this.arena.updateFighterPositions(
+      this.player.x,
+      this.player.z,
+      this.player.config.palette.coreHex,
+      this.ai.x,
+      this.ai.z,
+      this.ai.config.palette.coreHex,
+    );
     this.arena.update(rawDt);
     this.vfx.update(rawDt);
     this.holoMenu.update(rawDt);
@@ -1748,10 +1818,18 @@ export class GameEngine {
       switch (ev.type) {
         case 'attack_start': {
           const slot = ev.attacker === 'player' ? 'player' : 'ai';
+          const attacker = slot === 'player' ? this.player : this.ai;
+          const palette = attacker.config.palette;
+          const yaw = attacker.facingAngle - Math.PI / 2;
+          const sx = attacker.x + attacker.getForwardX() * 0.08;
+          const sz = attacker.z + attacker.getForwardZ() * 0.08;
+
           if (ev.kind === 'heavy') {
             this.audio.play('heavyWindup', slot, 0.72);
+            this.vfx.spawnSlashArc(sx, 0.17, sz, yaw, -0.22, 1.32, palette.rimHex, palette.coreHex, 0.30, -1);
           } else if (ev.kind === 'launcher') {
             this.audio.play('heavyWindup', slot, 0.62);
+            this.vfx.spawnSlashArc(sx, 0.18, sz, yaw, 1.15, 1.15, palette.rimHex, 0xffffff, 0.26, 1);
           } else if (ev.kind === 'special') {
             this.audio.play(
               MONSTER_ROSTER[slot === 'player' ? this.playerMonsterKey : this.aiMonsterKey].heavyFootstep
@@ -1762,6 +1840,13 @@ export class GameEngine {
             );
           } else {
             this.audio.play('lightSwing', slot, 0.55);
+            if (ev.kind === 'light1') {
+              this.vfx.spawnSlashArc(sx, 0.16, sz, yaw, 0.38, 0.95, palette.rimHex, palette.coreHex, 0.20, 1);
+            } else if (ev.kind === 'light2') {
+              this.vfx.spawnSlashArc(sx, 0.16, sz, yaw, -0.38, 1.0, palette.rimHex, palette.coreHex, 0.20, -1);
+            } else {
+              this.vfx.spawnSlashArc(sx, 0.17, sz, yaw, 0.08, 1.25, palette.rimHex, 0xffffff, 0.25, 1);
+            }
           }
           break;
         }
@@ -1772,7 +1857,10 @@ export class GameEngine {
           this.vfx.spawnShockwave(ev.x, 0.04, ev.z, color, 0.45, 4.4, 0.55);
           this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffffff, 0.35, 3.6, 0.42, Math.PI * 0.25);
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, color, 20, 2.3);
+          this.vfx.flashImpactLight(ev.x, 0.25, ev.z, color, 5.5, 0.34);
+          this.vfx.spawnBloomFlare(ev.x, 0.22, ev.z, color, 0.65, 0.34);
           this.vfx.spawnCallout(config.specialName, ev.x, 0.40, ev.z, config.palette.hudPrimaryCss, 0.95);
+          this.arena.triggerFloorRipple(ev.x, ev.z, color, 0.72);
           this.arena.spawnGroundCrack(ev.x, ev.z, color, 1.35);
           this.arena.triggerRecoil(ev.x, ev.z, 0.22);
 
@@ -1800,6 +1888,9 @@ export class GameEngine {
           this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xff5a24, ev.radius * 0.85, 0.52);
           this.vfx.spawnShockwave(ev.x, 0.03, ev.z, 0xff9b28, 0.25, ev.radius * 8.5, 0.40);
           this.vfx.spawnSparks(ev.x, 0.18, ev.z, 0xff7b00, 16, 2.2);
+          this.vfx.flashImpactLight(ev.x, 0.2, ev.z, 0xff7b28, 4.8, 0.28);
+          this.vfx.spawnBloomFlare(ev.x, 0.18, ev.z, 0xff9b28, 0.52, 0.28);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xff7b28, 0.56);
           this.arena.spawnGroundCrack(ev.x, ev.z, 0xff7b28, 0.95);
           this.arena.triggerRecoil(ev.x, ev.z, 0.16);
           this.audio.play('magmaErupt', ev.owner, 0.88);
@@ -1822,9 +1913,13 @@ export class GameEngine {
         case 'clash_start': {
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0xffe44d, 26, 2.5);
           this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffe44d, 0.3, 3.2, 0.42, Math.PI * 0.4);
+          this.vfx.flashImpactLight(ev.x, 0.24, ev.z, 0xffe44d, 5.5, 0.32);
+          this.vfx.spawnBloomFlare(ev.x, 0.22, ev.z, 0xffe44d, 0.62, 0.30);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xffe44d, 0.68);
           this.vfx.spawnCallout('CLASH!', ev.x, 0.44, ev.z, '#ffe44d', 0.95);
           this.setBanner('SPARK CLASH! MASH!', '#ffe44d', 1.15);
           this.audio.play('clashLock', 'arena', 0.95);
+          this.audio.playAnnouncer('clash', 0.9);
           this.arena.triggerRecoil(0, 1, 0.22);
           this.inputManager.rumble(0.85, 0.85, 210);
           break;
@@ -1837,6 +1932,9 @@ export class GameEngine {
           this.vfx.setClashBeam(false, 0, 0, 0, 0, 0);
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, wColor, 26, 2.6);
           this.vfx.spawnShockwave(ev.x, 0.08, ev.z, wColor, 0.35, 3.8, 0.48);
+          this.vfx.flashImpactLight(ev.x, 0.24, ev.z, wColor, 6.0, 0.35);
+          this.vfx.spawnBloomFlare(ev.x, 0.22, ev.z, 0xffffff, 0.68, 0.34);
+          this.arena.triggerFloorRipple(ev.x, ev.z, wColor, 0.74);
           this.vfx.spawnCallout('CLASH WIN!', ev.x, 0.44, ev.z, '#ffffff', 0.95);
           this.arena.spawnGroundCrack(ev.x, ev.z, wColor, 1.2);
           this.arena.triggerRecoil(ev.winner === 'player' ? 1 : -1, 0, 0.26);
@@ -1876,6 +1974,9 @@ export class GameEngine {
         case 'boss_armor_break': {
           this.vfx.spawnSparks(ev.x, 0.24, ev.z, 0xffd94a, 28, 2.6);
           this.vfx.spawnShockwave(ev.x, 0.18, ev.z, 0xffd94a, 0.4, 3.6, 0.48);
+          this.vfx.flashImpactLight(ev.x, 0.28, ev.z, 0xffd94a, 6.0, 0.36);
+          this.vfx.spawnBloomFlare(ev.x, 0.26, ev.z, 0xffd94a, 0.70, 0.34);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xffd94a, 0.75);
           this.vfx.spawnCallout('ARMOR BREAK!', ev.x, 0.48, ev.z, '#ffd94a', 1.15);
           this.setBanner('CORE ARMOR SHATTERED!', '#ffd94a', 1.15);
           this.arena.triggerRecoil(ev.x, ev.z, 0.26);
@@ -1886,9 +1987,13 @@ export class GameEngine {
         case 'boss_phase2': {
           this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xe458ff, 0.34, 0.68);
           this.vfx.spawnShockwave(ev.x, 0.05, ev.z, 0xffd94a, 0.4, 4.8, 0.62);
+          this.vfx.flashImpactLight(ev.x, 0.32, ev.z, 0xe458ff, 6.5, 0.42);
+          this.vfx.spawnBloomFlare(ev.x, 0.28, ev.z, 0xe458ff, 0.78, 0.38);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xe458ff, 0.85);
           this.vfx.spawnCallout('PHASE 2 ENRAGE!', ev.x, 0.50, ev.z, '#e458ff', 1.3);
           this.setBanner('TITAN PHASE 2 · RING SHRINKING!', '#e458ff', 1.6);
           this.audio.play('bossPhase', ev.fighter, 0.98);
+          this.audio.playAnnouncer('bossIntro', 0.92);
           this.inputManager.rumble(1.0, 0.9, 300);
           break;
         }
@@ -1906,11 +2011,12 @@ export class GameEngine {
 
           const attackerColor = (ev.attacker === 'player' ? this.player : this.ai).config.palette.rimHex;
           const isBig = ev.heavy || ev.kind === 'launcher' || ev.kind === 'special';
+          const fxColor = ev.counter ? 0xffe44d : attackerColor;
           this.vfx.spawnSparks(
             ev.x,
             ev.y,
             ev.z,
-            ev.counter ? 0xffe44d : attackerColor,
+            fxColor,
             isBig ? 18 : 10,
             isBig ? 2.1 : 1.45,
           );
@@ -1924,6 +2030,11 @@ export class GameEngine {
             isBig ? 0.34 : 0.22,
             Math.PI * 0.42,
           );
+          this.vfx.flashImpactLight(ev.x, ev.y, ev.z, fxColor, isBig ? 4.8 : 2.6, isBig ? 0.24 : 0.14);
+          this.vfx.spawnBloomFlare(ev.x, ev.y, ev.z, fxColor, isBig ? 0.50 : 0.28, isBig ? 0.24 : 0.15);
+          if (isBig || ev.counter) {
+            this.arena.triggerFloorRipple(ev.x, ev.z, fxColor, 0.56);
+          }
           this.vfx.spawnDamageNumber(
             ev.damage,
             ev.x,
@@ -1964,9 +2075,13 @@ export class GameEngine {
           }
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xffe84d, 22, 2.25);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xfff59d, 0.35, 3.0, 0.40, Math.PI * 0.45);
+          this.vfx.flashImpactLight(ev.x, ev.y, ev.z, 0xffe84d, 5.2, 0.28);
+          this.vfx.spawnBloomFlare(ev.x, ev.y, ev.z, 0xfff59d, 0.58, 0.28);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xffe84d, 0.58);
           this.vfx.spawnCallout('PERFECT PARRY!', ev.x, 0.40, ev.z, '#ffe84d', 1.0);
           this.setBanner('PERFECT PARRY!', '#ffe84d', 0.95);
           this.audio.play('parry', ev.defender, 0.94);
+          this.audio.playAnnouncer('parry', 0.9);
           this.inputManager.rumble(0.7, 0.95, 160);
           break;
         }
@@ -1994,10 +2109,14 @@ export class GameEngine {
           }
           this.vfx.spawnSparks(ev.x, ev.y, ev.z, 0xff5a36, 20, 2.2);
           this.vfx.spawnShockwave(ev.x, ev.y, ev.z, 0xff7038, 0.35, 2.9, 0.38, Math.PI * 0.3);
+          this.vfx.flashImpactLight(ev.x, ev.y, ev.z, 0xff5a36, 5.0, 0.28);
+          this.vfx.spawnBloomFlare(ev.x, ev.y, ev.z, 0xff7038, 0.56, 0.28);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xff5a36, 0.62);
           this.vfx.spawnCallout('GUARD BREAK!', ev.x, 0.40, ev.z, '#ff6a38', 1.05);
           this.setBanner('GUARD BREAK!', '#ff6a38', 0.95);
           this.arena.triggerRecoil(ev.attacker === 'player' ? 1 : -1, 0, 0.2);
           this.audio.play('guardBreak', ev.defender, 0.92);
+          this.audio.playAnnouncer('guardBreak', 0.9);
           this.inputManager.rumble(0.95, 0.7, 190);
           break;
         }
@@ -2024,9 +2143,12 @@ export class GameEngine {
         case 'overdrive': {
           const fColor = (ev.fighter === 'player' ? this.player : this.ai).config.palette.hudPrimaryCss;
           this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xffe44d, 0.22, 0.56);
+          this.vfx.flashImpactLight(ev.x, 0.24, ev.z, 0xffe44d, 5.2, 0.30);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xffe44d, 0.66);
           this.vfx.spawnCallout('OVERDRIVE!', ev.x, 0.44, ev.z, '#ffe44d', 1.15);
           this.setBanner('OVERDRIVE!', fColor, 1.0);
           this.audio.play('overdrive', ev.fighter, 0.90);
+          this.audio.playAnnouncer('overdrive', 0.9);
           this.inputManager.rumble(0.7, 0.85, 180);
           break;
         }
@@ -2046,6 +2168,9 @@ export class GameEngine {
 
           this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0xffffff, 28, 2.6);
           this.vfx.spawnShockwave(ev.x, 0.04, ev.z, 0xffdf4d, 0.4, 4.6, 0.65);
+          this.vfx.flashImpactLight(ev.x, 0.28, ev.z, 0xffffff, 6.8, 0.44);
+          this.vfx.spawnBloomFlare(ev.x, 0.26, ev.z, 0xffe44d, 0.85, 0.40);
+          this.arena.triggerFloorRipple(ev.x, ev.z, 0xffdf4d, 0.90);
           this.vfx.spawnCallout('K.O.!', ev.x, 0.44, ev.z, '#ffe44d', 1.4);
           this.arena.spawnGroundCrack(ev.x, ev.z, loser.config.palette.rimHex, 1.4);
           this.arena.triggerRecoil(ev.x, ev.z, 0.28);
@@ -2060,8 +2185,10 @@ export class GameEngine {
             loserRig.setShattered(true);
             this.vfx.setVictorySpotlight(true, winner.x, winner.z, winner.config.palette.rimHex);
             this.audio.play('shatterKO', ev.loser, 0.92);
+            this.audio.playAnnouncer('victory', 0.94);
           } else {
             this.audio.play('ko', ev.loser, 0.98);
+            this.audio.playAnnouncer('ko', 0.94);
           }
 
           this.inputManager.rumble(1.0, 0.9, 360);

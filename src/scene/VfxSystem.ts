@@ -1,5 +1,72 @@
 import * as THREE from 'three';
 
+function createRadialFlareTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.18, 'rgba(255, 255, 255, 0.92)');
+    grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.32)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+let dummySlashTex: THREE.DataTexture | null = null;
+function getDummySlashTexture(): THREE.DataTexture {
+  if (dummySlashTex) return dummySlashTex;
+  dummySlashTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  dummySlashTex.needsUpdate = true;
+  return dummySlashTex;
+}
+
+const SLASH_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SLASH_FRAG = /* glsl */ `
+  uniform float uProgress;
+  uniform vec3 uColorPrimary;
+  uniform vec3 uColorAccent;
+  uniform sampler2D uSlashTex;
+  uniform float uUseSlashTex;
+  varying vec2 vUv;
+
+  void main() {
+    // Taper arc sharply along leading & trailing edges
+    float along = clamp(vUv.x, 0.0, 1.0);
+    float across = clamp(vUv.y, 0.0, 1.0);
+    float head = smoothstep(0.0, 0.35, along - uProgress * 0.45);
+    float tail = 1.0 - smoothstep(0.55, 1.0, along);
+    float sweep = smoothstep(0.0, 0.14, uProgress) * (1.0 - smoothstep(0.32, 1.0, uProgress));
+    float radialCore = smoothstep(0.18, 0.72, across) * (1.0 - smoothstep(0.86, 1.0, across));
+    float noise = 0.72 + 0.28 * sin(along * 28.0 - uProgress * 22.0);
+    float mask = max(0.0, head * tail * radialCore * noise * sweep);
+
+    if (uUseSlashTex > 0.5) {
+      vec3 tx = texture2D(uSlashTex, vUv).rgb;
+      float txLum = max(max(tx.r, tx.g), tx.b);
+      mask = mix(mask, txLum * sweep * 1.15, 0.65);
+    }
+
+    vec3 col = mix(uColorPrimary, uColorAccent, smoothstep(0.45, 0.92, across));
+    col = mix(col, vec3(1.0), smoothstep(0.75, 0.98, across) * 0.55);
+    gl_FragColor = vec4(col * mask * 1.65, clamp(mask * 1.25, 0.0, 1.0));
+  }
+`;
+
 interface SparkEntry {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
@@ -51,6 +118,30 @@ interface ShatterShard {
   maxLife: number;
 }
 
+interface SlashArcEntry {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  life: number;
+  maxLife: number;
+  startYaw: number;
+  sweepDir: number;
+}
+
+interface ImpactLightEntry {
+  light: THREE.PointLight;
+  life: number;
+  maxLife: number;
+  peakIntensity: number;
+}
+
+interface BloomFlareEntry {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
 export type DamageNumberStyle = 'normal' | 'heavy' | 'enemy' | 'heal';
 
 export class VfxSystem {
@@ -60,6 +151,9 @@ export class VfxSystem {
   private readonly pillars: PillarEntry[] = [];
   private readonly callouts: CalloutEntry[] = [];
   private readonly shards: ShatterShard[] = [];
+  private readonly slashArcs: SlashArcEntry[] = [];
+  private readonly impactLights: ImpactLightEntry[] = [];
+  private readonly bloomFlares: BloomFlareEntry[] = [];
   private readonly calloutTextures = new Map<string, THREE.CanvasTexture>();
 
   private readonly clashGroup = new THREE.Group();
@@ -77,6 +171,9 @@ export class VfxSystem {
   private pillarCursor = 0;
   private calloutCursor = 0;
   private shardCursor = 0;
+  private slashCursor = 0;
+  private lightCursor = 0;
+  private flareCursor = 0;
   private elapsed = 0;
 
   constructor() {
@@ -244,6 +341,138 @@ export class VfxSystem {
     this.spotlight = new THREE.Mesh(spotGeo, this.spotlightMat);
     this.spotlight.visible = false;
     this.group.add(this.spotlight);
+
+    // 8. Pooled 3D shader slash crescents (anime plasma arcs on every combo swing)
+    const slashGeo = new THREE.RingGeometry(0.14, 0.34, 24, 1, -Math.PI * 0.48, Math.PI * 0.96);
+    slashGeo.rotateX(-Math.PI / 2);
+    const dummySlash = getDummySlashTexture();
+    for (let i = 0; i < 10; i += 1) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: SLASH_VERT,
+        fragmentShader: SLASH_FRAG,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uProgress: { value: 0 },
+          uColorPrimary: { value: new THREE.Color(0x00f5ff) },
+          uColorAccent: { value: new THREE.Color(0xffffff) },
+          uSlashTex: { value: dummySlash },
+          uUseSlashTex: { value: 0 },
+        },
+      });
+      const mesh = new THREE.Mesh(slashGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.slashArcs.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 0.22,
+        startYaw: 0,
+        sweepDir: 1,
+      });
+    }
+
+    // 9. Pooled dynamic hit PointLights illuminating monster armor on clashes, parries & crits
+    for (let i = 0; i < 2; i += 1) {
+      const light = new THREE.PointLight(0xffffff, 0, 1.4, 2);
+      light.visible = false;
+      this.group.add(light);
+      this.impactLights.push({ light, life: 0, maxLife: 0.24, peakIntensity: 4.5 });
+    }
+
+    // 10. Pooled additive optical bloom-flare sprites (stereo XR safe)
+    const flareTex = createRadialFlareTexture();
+    for (let i = 0; i < 12; i += 1) {
+      const mat = new THREE.SpriteMaterial({
+        map: flareTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.group.add(sprite);
+      this.bloomFlares.push({ sprite, mat, life: 0, maxLife: 0.26, maxScale: 0.46 });
+    }
+  }
+
+  public setCustomSlashTexture(tex: THREE.Texture | null): void {
+    const fallback = getDummySlashTexture();
+    for (const s of this.slashArcs) {
+      s.mat.uniforms.uSlashTex.value = tex ?? fallback;
+      s.mat.uniforms.uUseSlashTex.value = tex ? 1 : 0;
+    }
+  }
+
+  public spawnSlashArc(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    tiltZ: number,
+    scale: number,
+    colorHex: number,
+    accentHex: number,
+    duration: number = 0.22,
+    sweepDir: number = 1,
+  ): void {
+    const entry = this.slashArcs[this.slashCursor];
+    this.slashCursor = (this.slashCursor + 1) % this.slashArcs.length;
+    entry.mesh.position.set(x, y, z);
+    entry.startYaw = yaw - sweepDir * 0.42;
+    entry.sweepDir = sweepDir;
+    entry.mesh.rotation.set(0, entry.startYaw, tiltZ);
+    entry.mesh.scale.setScalar(scale);
+    entry.mat.uniforms.uProgress.value = 0;
+    entry.mat.uniforms.uColorPrimary.value.setHex(colorHex);
+    entry.mat.uniforms.uColorAccent.value.setHex(accentHex);
+    entry.maxLife = duration;
+    entry.life = duration;
+    entry.mesh.visible = true;
+  }
+
+  public flashImpactLight(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    intensity: number = 4.5,
+    duration: number = 0.24,
+  ): void {
+    const entry = this.impactLights[this.lightCursor];
+    this.lightCursor = (this.lightCursor + 1) % this.impactLights.length;
+    entry.light.position.set(x, y, z);
+    entry.light.color.setHex(colorHex);
+    entry.light.intensity = intensity;
+    entry.peakIntensity = intensity;
+    entry.maxLife = duration;
+    entry.life = duration;
+    entry.light.visible = true;
+  }
+
+  public spawnBloomFlare(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    maxScale: number = 0.46,
+    duration: number = 0.26,
+  ): void {
+    const entry = this.bloomFlares[this.flareCursor];
+    this.flareCursor = (this.flareCursor + 1) % this.bloomFlares.length;
+    entry.sprite.position.set(x, y, z);
+    entry.mat.color.setHex(colorHex);
+    entry.mat.opacity = 0.95;
+    entry.maxScale = maxScale;
+    entry.sprite.scale.setScalar(maxScale * 0.25);
+    entry.maxLife = duration;
+    entry.life = duration;
+    entry.sprite.visible = true;
   }
 
   public setClashBeam(
@@ -607,6 +836,43 @@ export class VfxSystem {
       c.mat.opacity = t > 0.72 ? (1 - t) / 0.28 : t / 0.72;
       const pop = 1 + Math.max(0, t - 0.8) * 0.95;
       c.sprite.scale.set(c.baseW * pop, c.baseH * pop, 1);
+    }
+
+    for (const s of this.slashArcs) {
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      if (s.life <= 0) {
+        s.mesh.visible = false;
+        continue;
+      }
+      const progress = 1 - s.life / s.maxLife;
+      s.mat.uniforms.uProgress.value = progress;
+      s.mesh.rotation.y = s.startYaw + s.sweepDir * progress * 1.15;
+    }
+
+    for (const entry of this.impactLights) {
+      if (entry.life <= 0) continue;
+      entry.life -= dt;
+      if (entry.life <= 0) {
+        entry.light.intensity = 0;
+        entry.light.visible = false;
+        continue;
+      }
+      const t = entry.life / entry.maxLife;
+      entry.light.intensity = entry.peakIntensity * t * t;
+    }
+
+    for (const fl of this.bloomFlares) {
+      if (fl.life <= 0) continue;
+      fl.life -= dt;
+      if (fl.life <= 0) {
+        fl.sprite.visible = false;
+        continue;
+      }
+      const progress = 1 - fl.life / fl.maxLife;
+      const scale = fl.maxScale * (0.28 + Math.pow(progress, 0.45) * 0.92);
+      fl.sprite.scale.setScalar(scale);
+      fl.mat.opacity = Math.max(0, (1 - progress) * (1 - progress) * 0.92);
     }
   }
 }

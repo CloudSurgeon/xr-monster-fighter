@@ -166,7 +166,7 @@ body.xr-active .ui-shell {
   align-items: center;
   gap: 7px;
   height: 32px;
-  padding: 0 12px;
+  padding: 0 11px 0 5px;
   border-radius: 7px;
   background: var(--surface);
   backdrop-filter: blur(10px);
@@ -191,12 +191,15 @@ body.xr-active .ui-shell {
   border-color: var(--chip-accent, var(--cyan));
 }
 
-.chip-swatch {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--chip-accent, var(--cyan));
-  box-shadow: 0 0 8px var(--chip-accent, var(--cyan));
+.chip-portrait {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+  border: 1.5px solid var(--chip-accent, var(--cyan));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--chip-accent, #00f5ff) 60%, transparent);
+  background: rgba(10, 32, 48, 0.72);
+  flex-shrink: 0;
 }
 
 .xr-status-text {
@@ -1516,6 +1519,99 @@ button.dev-pill:hover {
   }
   to {
     box-shadow: 0 0 12px rgba(255, 228, 77, 0.75);
+  }
+}
+
+/* Non-blocking Round 1 VS Matchup Splash */
+.vs-splash {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 12px 20px;
+  border-radius: 14px;
+  background: rgba(8, 26, 40, 0.72);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 245, 255, 0.35);
+  box-shadow: 0 10px 42px rgba(0, 0, 0, 0.45), 0 0 28px rgba(0, 245, 255, 0.16);
+  pointer-events: none;
+  z-index: 18;
+  animation: vsPopIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vs-splash[hidden] {
+  display: none;
+}
+
+.vs-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.vs-portrait {
+  width: 72px;
+  height: 72px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid var(--vs-accent, var(--cyan));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--vs-accent, #00f5ff) 65%, transparent);
+  background: rgba(10, 32, 48, 0.8);
+}
+
+.vs-card-right .vs-portrait {
+  transform: scaleX(-1);
+}
+
+.vs-name {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  color: var(--vs-accent, var(--cyan));
+  text-shadow: 0 0 12px color-mix(in srgb, var(--vs-accent, #00f5ff) 55%, transparent);
+  white-space: nowrap;
+}
+
+.vs-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 84px;
+}
+
+.vs-emblem {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #ffe44d;
+  text-shadow: 0 0 22px rgba(255, 228, 77, 0.72);
+}
+
+.vs-arena {
+  font-family: var(--font-display);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+@keyframes vsPopIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -44%) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
   }
 }
 

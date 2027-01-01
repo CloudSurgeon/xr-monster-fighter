@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Quaternion } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { InputManager, applyRadialDeadzone } from '../../input/InputManager';
 import { clampArenaScale } from '../../scene/Arena';
 import { Fighter } from '../Fighter';
@@ -25,6 +25,19 @@ import {
   createEmptyInput,
 } from '../types';
 import type { ArenaOrb, ClashState, SpecialHazard } from '../types';
+import { AssetPipeline, normalizeManifest } from '../../assets/AssetPipeline';
+import {
+  MAX_ARENA_RIPPLES,
+  createInitialArenaRipples,
+  pushArenaRipple,
+} from '../../scene/ArenaFloorShader';
+import {
+  createBeveledPlateGeo,
+  createCurvedBladeGeo,
+  createEnergyConduitGeo,
+  createHexArmorGeo,
+  createSculptedTorsoGeo,
+} from '../../entities/SculptedParts';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -1070,4 +1083,100 @@ describe('6-pillar upgrade mechanics', () => {
     }
   });
 });
+
+describe('Graphics overhaul & AssetPipeline', () => {
+  it('validates and normalizes AssetManifest entries while ignoring invalid keys and values', () => {
+    const empty = normalizeManifest(null);
+    expect(empty).toEqual({
+      portraits: {},
+      models: {},
+      textures: {},
+      audio: {},
+    });
+
+    const parsed = normalizeManifest({
+      portraits: {
+        'volt-lynx': ' /assets/portraits/volt.png ',
+        'chrono-titan': '',
+        unknownFighter: '/assets/portraits/bad.png',
+      },
+      models: {
+        'magma-rex': '/assets/models/magma.glb',
+        'zephyr-mantis': 123,
+      },
+      textures: {
+        arenaHex: '/assets/textures/hex.png',
+        arenaMagma: '   ',
+        bogusTex: '/assets/textures/x.png',
+      },
+      audio: {
+        fight: '/assets/audio/fight.mp3',
+        bossIntro: '/assets/audio/boss.wav',
+        invalidCue: '/assets/audio/nope.mp3',
+      },
+    });
+
+    expect(parsed.portraits).toEqual({ 'volt-lynx': '/assets/portraits/volt.png' });
+    expect(parsed.models).toEqual({ 'magma-rex': '/assets/models/magma.glb' });
+    expect(parsed.textures).toEqual({ arenaHex: '/assets/textures/hex.png' });
+    expect(parsed.audio).toEqual({
+      fight: '/assets/audio/fight.mp3',
+      bossIntro: '/assets/audio/boss.wav',
+    });
+  });
+
+  it('caps arena floor shader impact ripples at MAX_ARENA_RIPPLES and wraps cursor cleanly', () => {
+    const ripples = createInitialArenaRipples();
+    expect(ripples.length).toBe(MAX_ARENA_RIPPLES);
+    let cursor = 0;
+
+    for (let i = 0; i < MAX_ARENA_RIPPLES + 2; i += 1) {
+      cursor = pushArenaRipple(ripples, cursor, i * 0.1, -i * 0.05, 0x00f5ff + i, 0.5 + i * 0.05);
+    }
+
+    expect(cursor).toBe(2);
+    expect(ripples[0].x).toBeCloseTo(0.4, 4);
+    expect(ripples[0].age).toBe(0);
+    expect(ripples[0].active).toBe(true);
+    expect(ripples[1].x).toBeCloseTo(0.5, 4);
+    expect(ripples[2].x).toBeCloseTo(0.2, 4);
+    expect(ripples[3].x).toBeCloseTo(0.3, 4);
+  });
+
+  it('generates valid non-empty position and normal attributes for all SculptedParts geometries', () => {
+    const geos = [
+      createBeveledPlateGeo(0.1, 0.08, 0.02, 0.004),
+      createHexArmorGeo(0.06, 0.02, 0.003),
+      createCurvedBladeGeo(0.14, 0.03, 0.006, 0.025),
+      createSculptedTorsoGeo(0.08, 0.07, 0.11, 0.06, 0.16),
+      createEnergyConduitGeo(
+        [new Vector3(0, 0, 0), new Vector3(0.02, 0.04, 0.01), new Vector3(0.04, 0.07, 0.03)],
+        0.006,
+      ),
+    ];
+
+    try {
+      for (const geo of geos) {
+        const pos = geo.getAttribute('position');
+        const norm = geo.getAttribute('normal');
+        expect(pos).toBeDefined();
+        expect(norm).toBeDefined();
+        expect(pos.count).toBeGreaterThan(0);
+        expect(norm.count).toBe(pos.count);
+      }
+    } finally {
+      for (const geo of geos) geo.dispose();
+    }
+  });
+
+  it('safely instantiates and disposes AssetPipeline in headless Node without throwing', () => {
+    const pipeline = new AssetPipeline();
+    expect(pipeline.hasCustomAssets()).toBe(false);
+    expect(pipeline.getModel('volt-lynx')).toBeNull();
+    expect(pipeline.getTexture('arenaHex')).toBeNull();
+    expect(pipeline.getAudioUrls()).toEqual({});
+    pipeline.dispose();
+  });
+});
+
 

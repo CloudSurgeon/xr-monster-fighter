@@ -54,14 +54,31 @@ const FRAGMENT_SHADER = /* glsl */ `
 
     // Bright studio hemisphere lighting with high ambient floor (never dark on Micro-OLED)
     vec3 keyDir = normalize(vec3(0.45, 0.85, 0.65));
+    vec3 fillDir = normalize(vec3(-0.65, 0.35, 0.45));
     float ndl = clamp(dot(N, keyDir) * 0.5 + 0.5, 0.0, 1.0);
-    float lighting = max(uEmissiveFloor, mix(0.62, 1.18, ndl));
+    float fill = clamp(dot(N, fillDir) * 0.5 + 0.5, 0.0, 1.0);
+    float skyBounce = smoothstep(-0.2, 0.9, N.y) * 0.22;
+    float lighting = max(uEmissiveFloor, mix(0.62, 1.24, ndl) + fill * 0.14 + skyBounce);
     vec3 col = uBaseColor * lighting;
 
-    // Crisp Fresnel silhouette rim glow
-    float fresnel = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), uRimPower);
-    float rimMult = uRimIntensity + uBoost * 0.7 + uOverdrive * (0.55 + 0.25 * sin(uTime * 11.0));
+    // Subtle procedural cyber-panel / micro-hex seam etching in object space
+    vec3 seamP = vLocalPos * 74.0;
+    float seamLine = smoothstep(0.92, 0.985, max(abs(sin(seamP.x)), abs(sin(seamP.y + seamP.z * 0.5))));
+    float panelPulse = 0.72 + 0.28 * sin(uTime * 3.8 + vLocalPos.y * 22.0);
+    col += uRimColor * seamLine * 0.14 * panelPulse;
+
+    // Crisp metallic Blinn-Phong specular highlight from neon studio key light
+    vec3 H = normalize(keyDir + V);
+    float spec = pow(max(dot(N, H), 0.0), 28.0);
+    col += mix(vec3(1.0), uRimColor, 0.35) * spec * 0.58;
+
+    // Crisp Fresnel silhouette rim glow with white-hot grazing core
+    float fresnelRaw = 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(fresnelRaw, uRimPower);
+    float hotEdge = pow(fresnelRaw, 3.2);
+    float rimMult = uRimIntensity + uBoost * 0.72 + uOverdrive * (0.55 + 0.25 * sin(uTime * 11.0));
     col += uRimColor * fresnel * rimMult;
+    col += vec3(1.0, 0.98, 1.0) * hotEdge * (0.36 + uBoost * 0.45);
 
     // Procedural battle-damage glowing crack network below 40% HP
     if (uDamageLevel > 0.01) {

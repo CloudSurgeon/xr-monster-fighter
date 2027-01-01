@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AnnouncerCueKey } from '../assets/AssetPipeline';
 
 export type SoundId =
   | 'lightSwing'
@@ -44,6 +45,8 @@ interface VoicePool {
 export class SpatialAudioEngine {
   private readonly listener = new THREE.AudioListener();
   private readonly buffers = new Map<SoundId, AudioBuffer>();
+  private readonly announcerBuffers = new Map<AnnouncerCueKey, AudioBuffer>();
+  private pendingAnnouncerUrls: Partial<Record<AnnouncerCueKey, string>> = {};
   private readonly pools: Record<AudioSourceSlot, VoicePool>;
   private muted = false;
   private initialized = false;
@@ -127,6 +130,59 @@ export class SpatialAudioEngine {
     if (!this.initialized && ctx) {
       this.synthesizeAll(ctx);
       this.initialized = true;
+      if (Object.keys(this.pendingAnnouncerUrls).length > 0) {
+        void this.loadAnnouncerClips(this.pendingAnnouncerUrls);
+      }
+    }
+  }
+
+  public async loadAnnouncerClips(
+    urls: Partial<Record<AnnouncerCueKey, string>>,
+  ): Promise<void> {
+    this.pendingAnnouncerUrls = { ...this.pendingAnnouncerUrls, ...urls };
+    const ctx = this.listener.context;
+    if (!ctx || typeof fetch === 'undefined') return;
+
+    const entries = Object.entries(urls) as Array<[AnnouncerCueKey, string]>;
+    await Promise.all(
+      entries.map(async ([cue, url]) => {
+        if (!url || this.announcerBuffers.has(cue)) return;
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const raw = await res.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(raw);
+          this.announcerBuffers.set(cue, decoded);
+        } catch {
+          // Graceful fallback if clip fails to decode or fetch
+        }
+      }),
+    );
+  }
+
+  public playAnnouncer(cue: AnnouncerCueKey, volume: number = 0.92): void {
+    if (this.muted) return;
+    if (!this.initialized) {
+      this.unlock();
+    }
+    const ctx = this.listener.context;
+    if (!ctx || ctx.state !== 'running') return;
+    const buffer = this.announcerBuffers.get(cue);
+    if (!buffer) return;
+
+    const pool = this.pools.arena;
+    const voice = pool.voices[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.voices.length;
+    try {
+      if (voice.isPlaying) {
+        voice.stop();
+      }
+      voice.setBuffer(buffer);
+      voice.setVolume(Math.max(0, Math.min(1, volume)));
+      voice.setPlaybackRate(1.0);
+      voice.play();
+    } catch {
+      // Ignore transient playback error
     }
   }
 

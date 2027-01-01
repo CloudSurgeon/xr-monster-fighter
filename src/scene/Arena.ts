@@ -9,135 +9,15 @@ import {
   ARENA_RADIUS,
 } from '../game/types';
 import type { ArenaOrb, FloorDangerZone } from '../game/types';
-
-function createArenaFloorTexture(): THREE.CanvasTexture {
-  const size = 1024;
-  const cx = size / 2;
-  const cy = size / 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-
-  if (ctx) {
-    ctx.clearRect(0, 0, size, size);
-
-    // Subtle luminous base wash (no dark fill — keeps Micro-OLED transparent outside glow)
-    const baseGrad = ctx.createRadialGradient(cx, cy, size * 0.04, cx, cy, size * 0.49);
-    baseGrad.addColorStop(0, 'rgba(130, 245, 255, 0.24)');
-    baseGrad.addColorStop(0.55, 'rgba(40, 200, 255, 0.14)');
-    baseGrad.addColorStop(0.88, 'rgba(0, 245, 255, 0.26)');
-    baseGrad.addColorStop(1, 'rgba(0, 245, 255, 0.0)');
-    ctx.fillStyle = baseGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Subtle hex lattice inside the ring
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.45, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.strokeStyle = 'rgba(120, 245, 255, 0.20)';
-    ctx.lineWidth = 2;
-    const hexR = 46;
-    const hexH = Math.sqrt(3) * hexR;
-    for (let row = -10; row <= 10; row += 1) {
-      for (let col = -10; col <= 10; col += 1) {
-        const hx = cx + col * hexR * 1.5;
-        const hy = cy + row * hexH + (Math.abs(col) % 2 === 1 ? hexH * 0.5 : 0);
-        ctx.beginPath();
-        for (let k = 0; k < 6; k += 1) {
-          const ang = (k * Math.PI) / 3;
-          const px = hx + Math.cos(ang) * (hexR - 2);
-          const py = hy + Math.sin(ang) * (hexR - 2);
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-
-    // Concentric range rings
-    const ringRadii = [0.16, 0.30, 0.415, 0.468];
-    const ringColors = [
-      'rgba(255, 255, 255, 0.55)',
-      'rgba(76, 250, 255, 0.52)',
-      'rgba(100, 220, 255, 0.45)',
-      'rgba(130, 255, 255, 0.88)',
-    ];
-    ringRadii.forEach((r, idx) => {
-      ctx.strokeStyle = ringColors[idx] ?? 'rgba(100,245,255,0.5)';
-      ctx.lineWidth = idx === ringRadii.length - 1 ? 8 : 3.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, size * r, 0, Math.PI * 2);
-      ctx.stroke();
-    });
-
-    // Side duel tint arcs: left cyan (Player), right coral-crimson (AI)
-    ctx.lineWidth = 14;
-    ctx.strokeStyle = 'rgba(0, 245, 255, 0.72)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.445, Math.PI * 0.58, Math.PI * 1.42);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255, 85, 100, 0.72)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.445, -Math.PI * 0.42, Math.PI * 0.42);
-    ctx.stroke();
-
-    // Radial alignment ticks around outer ring
-    for (let i = 0; i < 48; i += 1) {
-      const ang = (i / 48) * Math.PI * 2;
-      const major = i % 6 === 0;
-      const inner = size * (major ? 0.39 : 0.432);
-      const outer = size * 0.464;
-      ctx.strokeStyle = major ? 'rgba(255, 255, 255, 0.85)' : 'rgba(110, 245, 255, 0.55)';
-      ctx.lineWidth = major ? 5 : 2;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
-      ctx.lineTo(cx + Math.cos(ang) * outer, cy + Math.sin(ang) * outer);
-      ctx.stroke();
-    }
-
-    // Center duel split line
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
-    ctx.lineWidth = 4;
-    ctx.setLineDash([18, 16]);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - size * 0.39);
-    ctx.lineTo(cx, cy + size * 0.39);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Center octagon duel crest
-    ctx.strokeStyle = 'rgba(220, 255, 255, 0.90)';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    for (let i = 0; i < 8; i += 1) {
-      const ang = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const px = cx + Math.cos(ang) * size * 0.085;
-      const py = cy + Math.sin(ang) * size * 0.085;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-
-    // Inner bright core
-    ctx.fillStyle = 'rgba(180, 255, 255, 0.32)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.042, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
-  return texture;
-}
+import {
+  MAX_ARENA_RIPPLES,
+  createArenaFloorMaterial,
+  createInitialArenaRipples,
+  createProjectorConeMaterial,
+  getDummyWhiteTexture,
+  pushArenaRipple,
+} from './ArenaFloorShader';
+import type { ArenaRippleState } from './ArenaFloorShader';
 
 function createGroundCrackTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -230,13 +110,20 @@ export class Arena {
   private readonly innerGlowMat: THREE.MeshBasicMaterial;
   private readonly calibrationRing: THREE.Mesh;
   private readonly calibrationMat: THREE.MeshBasicMaterial;
-  private readonly floorDiscMat: THREE.MeshBasicMaterial;
+  private readonly floorDiscMat: THREE.ShaderMaterial;
+  private readonly coneMat: THREE.ShaderMaterial;
+  private readonly motesMat: THREE.PointsMaterial;
+  private readonly motesGeo: THREE.BufferGeometry;
+  private readonly motePhases: Float32Array;
   private readonly mainRailMat: THREE.MeshStandardMaterial;
   private readonly pylons: PylonEntry[] = [];
   private readonly dangerDecals: DangerZoneDecal[] = [];
   private readonly orbVisuals: OrbVisual[] = [];
   private readonly crackDecals: CrackDecal[] = [];
   private crackCursor = 0;
+
+  private readonly ripples: ArenaRippleState[] = createInitialArenaRipples();
+  private rippleCursor = 0;
 
   private readonly shrinkGroup = new THREE.Group();
   private readonly shrinkRingMat: THREE.MeshBasicMaterial;
@@ -263,22 +150,45 @@ export class Arena {
     this.group.position.set(0, ARENA_DEFAULT_HEIGHT, -ARENA_DEFAULT_DISTANCE);
     this.group.add(this.recoilGroup);
 
-    // 1. Translucent holographic floor disc
-    const floorTex = createArenaFloorTexture();
+    // 1. Live GPU GLSL holographic floor disc (hex grid, contact glow pools, impact ripples, theme FX)
     const floorGeo = new THREE.CircleGeometry(ARENA_RADIUS, 72);
     floorGeo.rotateX(-Math.PI / 2);
-    this.floorDiscMat = new THREE.MeshBasicMaterial({
-      map: floorTex,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.62,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    this.floorDiscMat = createArenaFloorMaterial();
     const floorDisc = new THREE.Mesh(floorGeo, this.floorDiscMat);
     floorDisc.position.y = 0.002;
     this.recoilGroup.add(floorDisc);
+
+    // 1b. Volumetric hologram projector cone beneath the ring
+    const coneGeo = new THREE.CylinderGeometry(ARENA_RADIUS * 0.96, 0.14, 0.34, 48, 1, true);
+    this.coneMat = createProjectorConeMaterial();
+    const coneMesh = new THREE.Mesh(coneGeo, this.coneMat);
+    coneMesh.position.y = -0.18;
+    this.recoilGroup.add(coneMesh);
+
+    // 1c. Ambient floating 3D holographic dust/mote particles
+    const moteCount = 42;
+    const motePositions = new Float32Array(moteCount * 3);
+    this.motePhases = new Float32Array(moteCount);
+    for (let i = 0; i < moteCount; i += 1) {
+      const ang = (i / moteCount) * Math.PI * 2 + (i % 5) * 0.37;
+      const rad = ARENA_RADIUS * (0.68 + ((i * 7) % 10) * 0.042);
+      motePositions[i * 3] = Math.cos(ang) * rad;
+      motePositions[i * 3 + 1] = 0.04 + ((i * 13) % 100) * 0.0055;
+      motePositions[i * 3 + 2] = Math.sin(ang) * rad;
+      this.motePhases[i] = i * 0.71;
+    }
+    this.motesGeo = new THREE.BufferGeometry();
+    this.motesGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+    this.motesMat = new THREE.PointsMaterial({
+      color: 0x6efcff,
+      size: 0.016,
+      transparent: true,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const motes = new THREE.Points(this.motesGeo, this.motesMat);
+    this.recoilGroup.add(motes);
 
     // Solid-feeling translucent rim apron so tabletop edge is readable against bright rooms
     const apronGeo = new THREE.RingGeometry(ARENA_RADIUS - 0.045, ARENA_RADIUS + 0.005, 72);
@@ -295,15 +205,16 @@ export class Arena {
     apron.position.y = 0.004;
     this.recoilGroup.add(apron);
 
-    // 2. Main outer glowing boundary torus ring (1.20m diameter)
+    // 2. Main outer glowing metallic boundary torus ring (1.20m diameter)
     const mainRailGeo = new THREE.TorusGeometry(ARENA_RADIUS, 0.013, 16, 96);
     mainRailGeo.rotateX(Math.PI / 2);
     this.mainRailMat = new THREE.MeshStandardMaterial({
       color: 0xb8fcff,
       emissive: 0x00efff,
       emissiveIntensity: 1.45,
-      roughness: 0.18,
-      metalness: 0.35,
+      roughness: 0.16,
+      metalness: 0.72,
+      envMapIntensity: 1.4,
     });
     const mainRail = new THREE.Mesh(mainRailGeo, this.mainRailMat);
     mainRail.position.y = 0.01;
@@ -342,8 +253,9 @@ export class Arena {
       color: 0xa2e8ff,
       emissive: 0x00b8ff,
       emissiveIntensity: 1.15,
-      roughness: 0.25,
-      metalness: 0.4,
+      roughness: 0.16,
+      metalness: 0.72,
+      envMapIntensity: 1.4,
     });
     this.subRing = new THREE.Mesh(subRingGeo, this.subRingMat);
     this.subRing.position.y = -0.058;
@@ -368,8 +280,9 @@ export class Arena {
       color: 0xbaf6ff,
       emissive: 0x00d9ff,
       emissiveIntensity: 0.95,
-      roughness: 0.25,
-      metalness: 0.45,
+      roughness: 0.16,
+      metalness: 0.72,
+      envMapIntensity: 1.4,
     });
     for (let i = 0; i < 4; i += 1) {
       const ang = (i * Math.PI) / 2 + Math.PI / 4;
@@ -603,7 +516,15 @@ export class Arena {
   public setTheme(key: ArenaThemeKey): void {
     this.themeKey = key;
     const t = ARENA_THEMES[key];
-    this.floorDiscMat.color.setHex(t.floorTintHex);
+    const themeIdx =
+      key === 'cyber-deck' ? 0 : key === 'storm-deck' ? 1 : key === 'magma-caldera' ? 2 : 3;
+    this.floorDiscMat.uniforms.uThemeId.value = themeIdx;
+    this.floorDiscMat.uniforms.uTintColor.value.setHex(t.floorTintHex);
+    this.floorDiscMat.uniforms.uPrimaryColor.value.setHex(t.haloPrimaryHex);
+    this.floorDiscMat.uniforms.uSecondaryColor.value.setHex(t.haloSecondaryHex);
+    this.coneMat.uniforms.uColor.value.setHex(t.haloPrimaryHex);
+    this.motesMat.color.setHex(t.haloPrimaryHex);
+
     this.apronMat.color.setHex(t.apronHex);
     this.mainRailMat.color.setHex(t.railHex);
     this.mainRailMat.emissive.setHex(t.railEmissiveHex);
@@ -619,6 +540,42 @@ export class Arena {
             ? t.haloSecondaryHex
             : t.pylonMidHex,
       );
+    }
+  }
+
+  public updateFighterPositions(
+    px: number,
+    pz: number,
+    pColorHex: number,
+    ax: number,
+    az: number,
+    aColorHex: number,
+  ): void {
+    this.floorDiscMat.uniforms.uPlayerPos.value.set(px, pz);
+    this.floorDiscMat.uniforms.uPlayerColor.value.setHex(pColorHex);
+    this.floorDiscMat.uniforms.uAiPos.value.set(ax, az);
+    this.floorDiscMat.uniforms.uAiColor.value.setHex(aColorHex);
+  }
+
+  public triggerFloorRipple(
+    x: number,
+    z: number,
+    colorHex: number,
+    maxRadius: number = 0.56,
+  ): void {
+    this.rippleCursor = pushArenaRipple(this.ripples, this.rippleCursor, x, z, colorHex, maxRadius);
+  }
+
+  public setCustomFloorTexture(tex: THREE.Texture | null): void {
+    this.floorDiscMat.uniforms.uCustomTex.value = tex ?? getDummyWhiteTexture();
+    this.floorDiscMat.uniforms.uUseCustomTex.value = tex ? 1 : 0;
+  }
+
+  public setCustomCrackTexture(tex: THREE.Texture | null): void {
+    if (!tex) return;
+    for (const decal of this.crackDecals) {
+      decal.mat.map = tex;
+      decal.mat.needsUpdate = true;
     }
   }
 
@@ -844,7 +801,35 @@ export class Arena {
     this.outerHalo.rotation.y += dt * 0.24;
     this.subRing.rotation.z = Math.sin(this.elapsed * 0.8) * 0.02;
     this.mainRailMat.emissiveIntensity = 1.32 + Math.sin(this.elapsed * 3.1) * 0.22;
-    this.floorDiscMat.opacity = 0.56 + Math.sin(this.elapsed * 2.0) * 0.05;
+
+    // Advance live GLSL floor shader, ripples, volumetric cone & ambient holo-motes
+    this.floorDiscMat.uniforms.uTime.value = this.elapsed;
+    this.floorDiscMat.uniforms.uOpacity.value = 0.74 + Math.sin(this.elapsed * 2.0) * 0.06;
+    this.coneMat.uniforms.uTime.value = this.elapsed;
+
+    const rPosArr = this.floorDiscMat.uniforms.uRipplePosAge.value as THREE.Vector4[];
+    const rColArr = this.floorDiscMat.uniforms.uRippleColor.value as THREE.Color[];
+    for (let i = 0; i < MAX_ARENA_RIPPLES; i += 1) {
+      const r = this.ripples[i];
+      if (!r || !r.active) continue;
+      r.age += dt;
+      if (r.age >= 0.72) {
+        r.active = false;
+        rPosArr[i].set(0, 0, 99, 0.5);
+      } else {
+        rPosArr[i].set(r.x, r.z, r.age, r.maxRadius);
+        rColArr[i].copy(r.color);
+      }
+    }
+
+    const posAttr = this.motesGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i += 1) {
+      let y = posAttr.getY(i) + dt * (0.045 + (i % 4) * 0.014);
+      if (y > 0.62) y = 0.03;
+      posAttr.setY(i, y);
+      posAttr.setX(i, posAttr.getX(i) + Math.sin(this.elapsed * 1.1 + this.motePhases[i]) * dt * 0.008);
+    }
+    posAttr.needsUpdate = true;
 
     if (this.shrinkGroup.visible) {
       const pulse = 0.65 + Math.sin(this.elapsed * 12) * 0.3;

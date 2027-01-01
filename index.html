@@ -216,7 +216,7 @@
               data-fighter="volt-lynx"
               style="--chip-accent: #00f5ff"
             >
-              <span class="chip-swatch" aria-hidden="true"></span>
+              <img class="chip-portrait" data-portrait="volt-lynx" alt="" />
               <span>Volt-Lynx</span>
             </button>
             <button
@@ -226,7 +226,7 @@
               data-fighter="magma-rex"
               style="--chip-accent: #ff455c"
             >
-              <span class="chip-swatch" aria-hidden="true"></span>
+              <img class="chip-portrait" data-portrait="magma-rex" alt="" />
               <span>Magma-Rex</span>
             </button>
             <button
@@ -236,7 +236,7 @@
               data-fighter="aegis-golem"
               style="--chip-accent: #28ff9c"
             >
-              <span class="chip-swatch" aria-hidden="true"></span>
+              <img class="chip-portrait" data-portrait="aegis-golem" alt="" />
               <span>Aegis-Golem</span>
             </button>
             <button
@@ -246,7 +246,7 @@
               data-fighter="zephyr-mantis"
               style="--chip-accent: #a8ff2e"
             >
-              <span class="chip-swatch" aria-hidden="true"></span>
+              <img class="chip-portrait" data-portrait="zephyr-mantis" alt="" />
               <span>Zephyr-Mantis</span>
             </button>
             <button
@@ -256,7 +256,7 @@
               style="--chip-accent: #ff455c"
               hidden
             >
-              <span class="chip-swatch" aria-hidden="true"></span>
+              <img id="p2-chip-portrait" class="chip-portrait" alt="" />
               <span id="p2-fighter-label">P2: Magma-Rex</span>
             </button>
           </div>
@@ -326,6 +326,22 @@
           <button id="end-menu-btn" class="hud-btn hud-btn-secondary hud-btn-lg" type="button">
             Menu
           </button>
+        </div>
+      </div>
+
+      <!-- Non-blocking Round 1 VS Matchup Splash (Desktop only, hidden outside Round 1 intro) -->
+      <div id="vs-splash" class="vs-splash" hidden aria-hidden="true">
+        <div id="vs-p1-card" class="vs-card">
+          <img id="vs-p1-img" class="vs-portrait" alt="" />
+          <span id="vs-p1-name" class="vs-name">VOLT-LYNX</span>
+        </div>
+        <div class="vs-center">
+          <span class="vs-emblem">VS</span>
+          <span id="vs-arena-label" class="vs-arena">AURA DECK</span>
+        </div>
+        <div id="vs-p2-card" class="vs-card vs-card-right">
+          <img id="vs-p2-img" class="vs-portrait" alt="" />
+          <span id="vs-p2-name" class="vs-name">MAGMA-REX</span>
         </div>
       </div>
 

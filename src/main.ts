@@ -1,6 +1,7 @@
 import './style.css';
 import { GameEngine } from './game/GameEngine';
 import type { HudSnapshot } from './game/GameEngine';
+import { ARENA_THEMES } from './game/arenas';
 import type { ArenaThemeKey } from './game/arenas';
 import { MONSTER_LIST, MONSTER_ROSTER } from './game/roster';
 import type { MonsterKey } from './game/roster';
@@ -96,7 +97,19 @@ const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[da
 const arenaButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-arena]'));
 const fighterButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-fighter]'));
 const p2FighterBtn = getEl<HTMLButtonElement>('p2-fighter-btn');
+const p2ChipPortrait = getEl<HTMLImageElement>('p2-chip-portrait');
 const p2FighterLabel = getEl<HTMLSpanElement>('p2-fighter-label');
+const portraitImgs = Array.from(
+  document.querySelectorAll<HTMLImageElement>('img.chip-portrait[data-portrait]'),
+);
+const vsSplash = getEl<HTMLDivElement>('vs-splash');
+const vsP1Card = getEl<HTMLDivElement>('vs-p1-card');
+const vsP1Img = getEl<HTMLImageElement>('vs-p1-img');
+const vsP1Name = getEl<HTMLSpanElement>('vs-p1-name');
+const vsP2Card = getEl<HTMLDivElement>('vs-p2-card');
+const vsP2Img = getEl<HTMLImageElement>('vs-p2-img');
+const vsP2Name = getEl<HTMLSpanElement>('vs-p2-name');
+const vsArenaLabel = getEl<HTMLSpanElement>('vs-arena-label');
 const checklistItems = Array.from(
   practiceChecklistEl.querySelectorAll<HTMLLIElement>('li[data-check]'),
 );
@@ -204,6 +217,20 @@ const tester = new ControllerTester(controllerTesterModal, {
   },
 });
 
+function refreshPortraitAvatars(): void {
+  for (const img of portraitImgs) {
+    const key = img.dataset.portrait as MonsterKey | undefined;
+    if (!key) continue;
+    const url = engine.assets.getPortraitUrl(key);
+    if (url && img.src !== url) img.src = url;
+  }
+  const p2Key = engine.getSnapshot().p2MonsterKey;
+  const p2Url = engine.assets.getPortraitUrl(p2Key);
+  if (p2Url && p2ChipPortrait.src !== p2Url) {
+    p2ChipPortrait.src = p2Url;
+  }
+}
+
 function syncUI(snap: HudSnapshot): void {
   const inTitle = snap.phase === 'title';
   const inMatchEnd = snap.phase === 'match_end';
@@ -233,6 +260,29 @@ function syncUI(snap: HudSnapshot): void {
   matchEndActions.hidden =
     !inMatchEnd || snap.xrActive || snap.placementActive || snap.controllerTesterOpen;
 
+  const showVs =
+    snap.phase === 'round_intro' &&
+    snap.roundNumber === 1 &&
+    !snap.xrActive &&
+    !snap.placementActive &&
+    !snap.controllerTesterOpen &&
+    !snap.pauseMenuOpen &&
+    !snap.perkDraftActive;
+  vsSplash.hidden = !showVs;
+  if (showVs) {
+    const p1Cfg = MONSTER_ROSTER[snap.playerMonsterKey];
+    const p2Cfg = MONSTER_ROSTER[snap.aiMonsterKey];
+    const p1Url = engine.assets.getPortraitUrl(snap.playerMonsterKey);
+    const p2Url = engine.assets.getPortraitUrl(snap.aiMonsterKey);
+    vsP1Card.style.setProperty('--vs-accent', p1Cfg.palette.hudPrimaryCss);
+    vsP1Name.textContent = p1Cfg.name.toUpperCase();
+    if (p1Url && vsP1Img.src !== p1Url) vsP1Img.src = p1Url;
+    vsP2Card.style.setProperty('--vs-accent', p2Cfg.palette.hudPrimaryCss);
+    vsP2Name.textContent = p2Cfg.name.toUpperCase();
+    if (p2Url && vsP2Img.src !== p2Url) vsP2Img.src = p2Url;
+    vsArenaLabel.textContent = ARENA_THEMES[snap.arenaTheme].name;
+  }
+
   // Records pill on Title
   recWinsEl.textContent = String(snap.records.totalWins);
   recComboEl.textContent = String(snap.records.bestCombo);
@@ -255,6 +305,8 @@ function syncUI(snap: HudSnapshot): void {
     const p2Cfg = MONSTER_ROSTER[snap.p2MonsterKey];
     p2FighterBtn.style.setProperty('--chip-accent', p2Cfg.palette.hudPrimaryCss);
     p2FighterLabel.textContent = `P2: ${p2Cfg.name}`;
+    const p2Url = engine.assets.getPortraitUrl(snap.p2MonsterKey);
+    if (p2Url && p2ChipPortrait.src !== p2Url) p2ChipPortrait.src = p2Url;
   }
 
   // P2 Gamepad chip in Versus toolbar
@@ -418,6 +470,10 @@ const engine = new GameEngine(sceneContainer, {
   },
   onNotice: (msg) => showToast(msg, 2200),
   onDiagnostics: (diag) => tester.update(diag),
+  onAssetsChange: () => {
+    refreshPortraitAvatars();
+    syncUI(engine.getSnapshot());
+  },
   onMenuNav: (nav) => {
     const snap = engine.getSnapshot();
     if (snap.phase === 'title') {
@@ -717,6 +773,7 @@ window.addEventListener('gamepaddisconnected', () => {
   showToast('Gamepad disconnected — Keyboard controls active.', 2600);
 });
 
+refreshPortraitAvatars();
 syncUI(engine.getSnapshot());
 if (!window.isSecureContext) {
   showToast(

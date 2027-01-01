@@ -8,7 +8,7 @@ import type {
   MatchPhase,
   RoundBannerState,
 } from '../game/types';
-import type { MonsterConfig } from '../game/roster';
+import type { MonsterConfig, MonsterKey } from '../game/roster';
 import type { Fighter } from '../game/Fighter';
 
 export interface FloatingHudContext {
@@ -35,6 +35,7 @@ export class FloatingHud {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly texture: THREE.CanvasTexture;
+  private portraitResolver: ((key: MonsterKey) => CanvasImageSource | null) | null = null;
 
   private playerHpTrail = 100;
   private aiHpTrail = 100;
@@ -62,6 +63,15 @@ export class FloatingHud {
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.position.set(0, 0.54, -0.68);
     this.mesh.rotation.x = 0.08;
+  }
+
+  public setPortraitResolver(resolver: (key: MonsterKey) => CanvasImageSource | null): void {
+    this.portraitResolver = resolver;
+    this.lastHash = '';
+  }
+
+  public invalidate(): void {
+    this.lastHash = '';
   }
 
   public resetTrails(playerMaxHp: number = 100, aiMaxHp: number = 100): void {
@@ -254,10 +264,12 @@ export class FloatingHud {
         ? `${context.aiConfig.name} (AI)`
         : context.aiConfig.name;
 
-    // Left Fighter Panel
+    // Left Fighter Panel (with 68x68 outer-left portrait)
     this.drawFighterPanel(
       ctx,
-      36,
+      110,
+      30,
+      context.playerConfig.key,
       player,
       this.playerHpTrail,
       p1Name,
@@ -267,10 +279,12 @@ export class FloatingHud {
       context.mode !== 'training' && context.mode !== 'survival' && context.mode !== 'boss',
     );
 
-    // Right Fighter Panel
+    // Right Fighter Panel (with 68x68 outer-right portrait)
     this.drawFighterPanel(
       ctx,
-      w - 36 - 376,
+      610,
+      w - 30 - 68,
+      context.aiConfig.key,
       ai,
       this.aiHpTrail,
       p2Name,
@@ -282,22 +296,23 @@ export class FloatingHud {
 
     // Boss Core Armor bar & Phase 2 badge right under AI panel
     if (ai.isBoss) {
-      const ax = w - 36 - 376;
+      const ax = 610;
+      const aw = 304;
       const barY = 148;
       if (ai.bossArmor > 0 && ai.bossMaxArmor > 0) {
         const pct = Math.max(0, Math.min(1, ai.bossArmor / ai.bossMaxArmor));
         ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        this.roundRect(ctx, ax, barY, 376, 12, 4);
+        this.roundRect(ctx, ax, barY, aw, 12, 4);
         ctx.fill();
         ctx.fillStyle = '#ffe44d';
-        this.roundRect(ctx, ax + 376 * (1 - pct), barY, 376 * pct, 12, 4);
+        this.roundRect(ctx, ax + aw * (1 - pct), barY, aw * pct, 12, 4);
         ctx.fill();
         ctx.textAlign = 'left';
         ctx.fillStyle = '#fff5b5';
         ctx.font = '800 11px "Orbitron", "Segoe UI", sans-serif';
         ctx.fillText(`CORE ARMOR ${Math.round(ai.bossArmor)}`, ax + 6, barY + 6.5);
       } else if (ai.bossPhase === 2) {
-        this.drawSmallTag(ctx, w - 125, 168, 'PHASE 2 ENRAGE', '#ff5ce6', 180);
+        this.drawSmallTag(ctx, ax + aw / 2, 168, 'PHASE 2 ENRAGE', '#ff5ce6', 180);
       }
     }
 
@@ -477,6 +492,8 @@ export class FloatingHud {
   private drawFighterPanel(
     ctx: CanvasRenderingContext2D,
     x: number,
+    portraitX: number,
+    monsterKey: MonsterKey,
     fighter: Fighter,
     hpTrail: number,
     name: string,
@@ -485,10 +502,34 @@ export class FloatingHud {
     mirrored: boolean,
     showRoundDiamonds: boolean,
   ): void {
-    const barW = 376;
+    const barW = 304;
+
+    // Beveled glowing 68x68 fighter portrait frame
+    const pSize = 68;
+    const pY = 47;
+    ctx.save();
+    this.roundRect(ctx, portraitX, pY, pSize, pSize, 10);
+    ctx.fillStyle = 'rgba(14, 48, 72, 0.72)';
+    ctx.fill();
+    ctx.clip();
+    const portraitSrc = this.portraitResolver?.(monsterKey) ?? null;
+    if (portraitSrc) {
+      if (mirrored) {
+        ctx.translate(portraitX + pSize, pY);
+        ctx.scale(-1, 1);
+        ctx.drawImage(portraitSrc, 0, 0, pSize, pSize);
+      } else {
+        ctx.drawImage(portraitSrc, portraitX, pY, pSize, pSize);
+      }
+    }
+    ctx.restore();
+    ctx.strokeStyle = primaryColor;
+    ctx.lineWidth = 2.5;
+    this.roundRect(ctx, portraitX, pY, pSize, pSize, 10);
+    ctx.stroke();
 
     ctx.textBaseline = 'middle';
-    ctx.font = '800 20px "Orbitron", "Segoe UI", sans-serif';
+    ctx.font = '800 18px "Orbitron", "Segoe UI", sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.shadowColor = primaryColor;
     ctx.shadowBlur = 10;
