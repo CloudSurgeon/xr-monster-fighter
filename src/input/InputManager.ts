@@ -308,6 +308,7 @@ export class InputManager {
   private connectedEventCount = 0;
   private readonly eventGamepads = new Map<number, Gamepad>();
   private readonly prevAxesByKey = new Map<string, number[]>();
+  private readonly restAxesByKey = new Map<string, number[]>();
   private lastKeyEvent: RawKeyEventInfo | null = null;
   private xrSelectQueued = false;
   private xrSqueezeQueued = false;
@@ -344,6 +345,7 @@ export class InputManager {
       const key = `gp:${e.gamepad.index}`;
       this.eventGamepads.delete(e.gamepad.index);
       this.prevAxesByKey.delete(key);
+      this.restAxesByKey.delete(key);
       if (this.preferredDeviceKey === key) {
         this.preferredDeviceKey = null;
       }
@@ -466,6 +468,14 @@ export class InputManager {
       if (btn && (btn.pressed || btn.value > 0.35)) {
         labels.push(label);
       }
+    }
+    if (this.lastActiveGamepad) {
+      const restKey = diag.activeKey ?? '';
+      const hat = this.readHatDpad(this.lastActiveGamepad, this.restAxesByKey.get(restKey));
+      if (hat.up && !labels.includes('↑')) labels.push('↑');
+      if (hat.down && !labels.includes('↓')) labels.push('↓');
+      if (hat.left && !labels.includes('←')) labels.push('←');
+      if (hat.right && !labels.includes('→')) labels.push('→');
     }
     if (!this.gamepadConnected || labels.length === 0) {
       for (const k of diag.activeKeys) {
@@ -642,7 +652,41 @@ export class InputManager {
           specialR1 = specialR1 || this.isPressed(pad, 3);
           heavy = heavy || this.isPressed(pad, 4);
           dash = dash || this.isPressed(pad, 5);
+
+          const xrDpad = this.readGamepadDpad(pad, this.restAxesByKey.get(c.key));
+          dpadUp = dpadUp || xrDpad.up;
+          dpadDown = dpadDown || xrDpad.down;
+          dpadLeft = dpadLeft || xrDpad.left;
+          dpadRight = dpadRight || xrDpad.right;
         }
+
+        // In Auto mode, still honor a paired Bluetooth gamepad's D-pad & stick while an XR input source is active
+        if (active.source === 'xr' && this.preferredDeviceKey === null) {
+          const btPad = collected.candidates.find(
+            (c) =>
+              c.source === 'gamepad' &&
+              !PHANTOM_HID_ID_RE.test(c.id) &&
+              this.scoreCandidate(c) >= 40,
+          );
+          if (btPad) {
+            const btStick = applyRadialDeadzone(
+              btPad.gamepad.axes[0] ?? 0,
+              btPad.gamepad.axes[1] ?? 0,
+              this.deadzone,
+            );
+            xrStickX += btStick.x;
+            xrStickY += btStick.y;
+            const btDpad = this.readGamepadDpad(
+              btPad.gamepad,
+              this.restAxesByKey.get(btPad.key),
+            );
+            dpadUp = dpadUp || btDpad.up;
+            dpadDown = dpadDown || btDpad.down;
+            dpadLeft = dpadLeft || btDpad.left;
+            dpadRight = dpadRight || btDpad.right;
+          }
+        }
+
         const xrMag = Math.hypot(xrStickX, xrStickY);
         if (xrMag > 1) {
           xrStickX /= xrMag;
@@ -673,19 +717,11 @@ export class InputManager {
         start = this.isPressed(gp, b.start);
         l3 = this.isPressed(gp, b.place);
 
-        dpadUp = this.isPressed(gp, 12);
-        dpadDown = this.isPressed(gp, 13);
-        dpadLeft = this.isPressed(gp, 14);
-        dpadRight = this.isPressed(gp, 15);
-
-        if (gp.mapping !== 'standard' && gp.axes.length >= 8) {
-          const hatX = gp.axes[6] ?? 0;
-          const hatY = gp.axes[7] ?? 0;
-          if (hatX < -0.5 && hatX >= -1.05) dpadLeft = true;
-          if (hatX > 0.5 && hatX <= 1.05) dpadRight = true;
-          if (hatY < -0.5 && hatY >= -1.05) dpadUp = true;
-          if (hatY > 0.5 && hatY <= 1.05) dpadDown = true;
-        }
+        const dpad = this.readGamepadDpad(gp, this.restAxesByKey.get(active.key));
+        dpadUp = dpad.up;
+        dpadDown = dpad.down;
+        dpadLeft = dpad.left;
+        dpadRight = dpad.right;
       }
 
       if (dpadUp) stickNavY = -1;
@@ -801,10 +837,11 @@ export class InputManager {
         const p2Stick = applyRadialDeadzone(p2Gp.axes[0] ?? 0, p2Gp.axes[1] ?? 0, this.deadzone);
         p2RawX += p2Stick.x;
         p2RawZ += p2Stick.y;
-        if (this.isPressed(p2Gp, 12)) p2RawZ -= 1;
-        if (this.isPressed(p2Gp, 13)) p2RawZ += 1;
-        if (this.isPressed(p2Gp, 14)) p2RawX -= 1;
-        if (this.isPressed(p2Gp, 15)) p2RawX += 1;
+        const p2Dpad = this.readGamepadDpad(p2Gp, this.restAxesByKey.get(p2Cand.key));
+        if (p2Dpad.up) p2RawZ -= 1;
+        if (p2Dpad.down) p2RawZ += 1;
+        if (p2Dpad.left) p2RawX -= 1;
+        if (p2Dpad.right) p2RawX += 1;
 
         const l = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.light);
         const d = this.isPressed(p2Gp, DEFAULT_GAMEPAD_BINDINGS.dash);
@@ -1238,28 +1275,119 @@ export class InputManager {
     };
   }
 
+  private readHatDpad(
+    gp: Gamepad,
+    restAxes?: readonly number[],
+  ): { up: boolean; down: boolean; left: boolean; right: boolean } {
+    let up = false;
+    let down = false;
+    let left = false;
+    let right = false;
+
+    const restNearZero = (idx: number): boolean => Math.abs(restAxes?.[idx] ?? 0) < 0.25;
+    const isRestingTriggerPair = (ix: number, iy: number): boolean =>
+      (restAxes?.[ix] ?? 0) < -0.85 && (restAxes?.[iy] ?? 0) < -0.85;
+
+    // 8+ axes: check axes[6]/axes[7] regardless of mapping (Android ABS_HAT0X/Y, safe even if pressed on frame 1)
+    if (gp.axes.length >= 8 && !isRestingTriggerPair(6, 7)) {
+      const hatX = gp.axes[6] ?? 0;
+      const hatY = gp.axes[7] ?? 0;
+      if (hatX < -0.5 && hatX >= -1.05) left = true;
+      if (hatX > 0.5 && hatX <= 1.05) right = true;
+      if (hatY < -0.5 && hatY >= -1.05) up = true;
+      if (hatY > 0.5 && hatY <= 1.05) down = true;
+    } else if (
+      gp.mapping !== 'standard' &&
+      gp.axes.length >= 6 &&
+      gp.axes.length < 8 &&
+      restNearZero(4) &&
+      restNearZero(5)
+    ) {
+      // 6–7 axis non-standard Android HID pads (safe against analog triggers resting at -1.0)
+      const hatX = gp.axes[4] ?? 0;
+      const hatY = gp.axes[5] ?? 0;
+      if (hatX < -0.5 && hatX >= -1.05) left = true;
+      if (hatX > 0.5 && hatX <= 1.05) right = true;
+      if (hatY < -0.5 && hatY >= -1.05) up = true;
+      if (hatY > 0.5 && hatY <= 1.05) down = true;
+    }
+
+    // 10+ axis non-standard pads with single-axis 8-way POV hat on axes[9] (neutral ~3.2857)
+    if (gp.mapping !== 'standard' && gp.axes.length >= 10 && (restAxes?.[9] ?? 0) > 1.1) {
+      const v = gp.axes[9] ?? 3.2857;
+      if (v >= -1.05 && v <= 1.05) {
+        if (v <= -0.75 || v >= 0.85) up = true;
+        if (v >= -0.80 && v <= -0.05) right = true;
+        if (v >= -0.20 && v <= 0.50) down = true;
+        if (v >= 0.35 && v <= 1.05) left = true;
+      }
+    }
+
+    return { up, down, left, right };
+  }
+
+  private readGamepadDpad(
+    gp: Gamepad,
+    restAxes?: readonly number[],
+  ): { up: boolean; down: boolean; left: boolean; right: boolean } {
+    const hat = this.readHatDpad(gp, restAxes);
+    return {
+      up: this.isPressed(gp, 12) || hat.up,
+      down: this.isPressed(gp, 13) || hat.down,
+      left: this.isPressed(gp, 14) || hat.left,
+      right: this.isPressed(gp, 15) || hat.right,
+    };
+  }
+
   private scoreCandidate(c: GamepadCandidate): number {
     const gp = c.gamepad;
+    const isPhantom = PHANTOM_HID_ID_RE.test(c.id);
     let score = 0;
     if (gp.mapping === 'standard') score += 60;
     else if (gp.mapping === 'xr-standard') score += 55;
     if (gp.buttons.length >= 12 && gp.axes.length >= 4) score += 40;
     score += Math.min(gp.buttons.length, 20) * 1.5 + Math.min(gp.axes.length, 8) * 1.5;
-    if (c.source === 'xr') score += 15;
+    if (c.source === 'xr' && gp.buttons.length >= 10) score += 15;
+    if (c.source === 'gamepad' && !isPhantom && gp.buttons.length >= 10) score += 25;
     if (gp.timestamp > 0) score += 4;
     if (KNOWN_GAMEPAD_ID_RE.test(c.id)) score += 45;
-    if (PHANTOM_HID_ID_RE.test(c.id)) score -= 90;
+    if (isPhantom) score -= 90;
     return score;
   }
 
   private detectCandidateActivity(c: GamepadCandidate): boolean {
     const gp = c.gamepad;
+    let rest = this.restAxesByKey.get(c.key);
+    if (!rest || rest.length !== gp.axes.length) {
+      rest = Array.from(gp.axes);
+      this.restAxesByKey.set(c.key, rest);
+    }
+
     let active = false;
     for (let i = 0; i < gp.buttons.length; i += 1) {
       const b = gp.buttons[i];
       if (b && (b.pressed || b.value > 0.5)) {
         active = true;
         break;
+      }
+    }
+
+    if (!active) {
+      const hat = this.readHatDpad(gp, rest);
+      if (hat.up || hat.down || hat.left || hat.right) {
+        active = true;
+      }
+    }
+
+    if (!active) {
+      const isXR = gp.mapping === 'xr-standard' && gp.axes.length >= 4;
+      const sxIdx = isXR ? 2 : 0;
+      const syIdx = isXR ? 3 : 1;
+      if (Math.abs(rest[sxIdx] ?? 0) < 0.25 && Math.abs(rest[syIdx] ?? 0) < 0.25) {
+        const mag = Math.hypot(gp.axes[sxIdx] ?? 0, gp.axes[syIdx] ?? 0);
+        if (mag > Math.max(this.deadzone, 0.25) && mag <= 1.45) {
+          active = true;
+        }
       }
     }
 
@@ -1271,15 +1399,6 @@ export class InputManager {
             active = true;
             break;
           }
-        }
-      } else {
-        const primary =
-          gp.mapping === 'xr-standard' && gp.axes.length >= 4
-            ? { x: gp.axes[2] ?? 0, y: gp.axes[3] ?? 0 }
-            : { x: gp.axes[0] ?? 0, y: gp.axes[1] ?? 0 };
-        const mag = Math.hypot(primary.x, primary.y);
-        if (mag > Math.max(this.deadzone, 0.25) && mag <= 1.45) {
-          active = true;
         }
       }
     }
@@ -1293,6 +1412,12 @@ export class InputManager {
     for (const key of Array.from(this.prevAxesByKey.keys())) {
       if (!liveKeys.has(key)) {
         this.prevAxesByKey.delete(key);
+        this.restAxesByKey.delete(key);
+      }
+    }
+    for (const key of Array.from(this.restAxesByKey.keys())) {
+      if (!liveKeys.has(key)) {
+        this.restAxesByKey.delete(key);
       }
     }
 
@@ -1316,8 +1441,19 @@ export class InputManager {
       this.preferredDeviceKey = null;
     }
 
-    // 2. Auto-switch on live button/axis activity
+    // 2. Auto-switch on live button/axis/D-pad activity (prefer real BT gamepad over XR pointer if both active)
     if (activeSet.size > 0) {
+      const activeBtPad = candidates.find(
+        (c) =>
+          activeSet.has(c.key) &&
+          c.source === 'gamepad' &&
+          !PHANTOM_HID_ID_RE.test(c.id) &&
+          this.scoreCandidate(c) >= 40,
+      );
+      if (activeBtPad) {
+        this.lastActiveDeviceKey = activeBtPad.key;
+        return activeBtPad;
+      }
       if (this.lastActiveDeviceKey && activeSet.has(this.lastActiveDeviceKey)) {
         const stickyActive = candidates.find((c) => c.key === this.lastActiveDeviceKey);
         if (stickyActive) return stickyActive;
@@ -1596,6 +1732,50 @@ export class InputManager {
     }
   }
 
+  private normalizeKeyCode(e: KeyboardEvent): string {
+    const rawCode = e.code ?? '';
+    if (rawCode && rawCode !== 'Unidentified') {
+      return rawCode;
+    }
+    const key = e.key ?? '';
+    switch (key) {
+      case 'ArrowUp':
+      case 'DPadUp':
+      case 'Up':
+        return 'ArrowUp';
+      case 'ArrowDown':
+      case 'DPadDown':
+      case 'Down':
+        return 'ArrowDown';
+      case 'ArrowLeft':
+      case 'DPadLeft':
+      case 'Left':
+        return 'ArrowLeft';
+      case 'ArrowRight':
+      case 'DPadRight':
+      case 'Right':
+        return 'ArrowRight';
+      default:
+        break;
+    }
+    switch (e.keyCode) {
+      case 19:
+      case 38:
+        return 'ArrowUp';
+      case 20:
+      case 40:
+        return 'ArrowDown';
+      case 21:
+      case 37:
+        return 'ArrowLeft';
+      case 22:
+      case 39:
+        return 'ArrowRight';
+      default:
+        return rawCode;
+    }
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     const target = e.target as HTMLInputElement | HTMLElement | null;
     if (
@@ -1609,11 +1789,12 @@ export class InputManager {
       return;
     }
 
-    const code = e.code ?? '';
+    const rawCode = e.code ?? '';
     const key = e.key ?? '';
+    const code = this.normalizeKeyCode(e);
     this.lastKeyEvent = {
       key: key || '(empty)',
-      code: code || '(empty)',
+      code: rawCode || '(empty)',
       keyCode: e.keyCode || 0,
       timestamp: Date.now(),
     };
@@ -1750,7 +1931,7 @@ export class InputManager {
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
-    const code = e.code ?? '';
+    const code = this.normalizeKeyCode(e);
     if (this.resolveAndroidGamepadKeyAction(e) === 'block') {
       this.androidBlockHeld = false;
     }
