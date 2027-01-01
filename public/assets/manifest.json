@@ -1,6 +1,8 @@
 {
   "portraits": {},
-  "models": {},
+  "models": {
+    "zephyr-mantis": "/assets/models/zephyr-mantis.glb"
+  },
   "textures": {},
   "audio": {}
 }

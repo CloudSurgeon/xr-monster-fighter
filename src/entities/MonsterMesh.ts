@@ -119,6 +119,16 @@ export class MonsterRig {
   private customMixer: THREE.AnimationMixer | null = null;
   private customActions = new Map<string, THREE.AnimationAction>();
   private activeCustomClipKey = '';
+  private lastCustomAttackKey = '';
+  private customMaterials: Array<{
+    mat: THREE.MeshStandardMaterial;
+    baseEmissive: THREE.Color;
+    baseIntensity: number;
+  }> = [];
+  private customLeftWeaponBase: THREE.Object3D | null = null;
+  private customLeftWeaponTip: THREE.Object3D | null = null;
+  private customRightWeaponBase: THREE.Object3D | null = null;
+  private customRightWeaponTip: THREE.Object3D | null = null;
   private customDisposables: Array<{ dispose: () => void }> = [];
 
   private afterimageSpawnCooldown = 0;
@@ -1086,6 +1096,12 @@ export class MonsterRig {
     }
     this.customActions.clear();
     this.activeCustomClipKey = '';
+    this.lastCustomAttackKey = '';
+    this.customMaterials = [];
+    this.customLeftWeaponBase = null;
+    this.customLeftWeaponTip = null;
+    this.customRightWeaponBase = null;
+    this.customRightWeaponTip = null;
     while (this.customModelRoot.children.length > 0) {
       this.customModelRoot.remove(this.customModelRoot.children[0]);
     }
@@ -1120,6 +1136,9 @@ export class MonsterRig {
     // Brighten materials for Micro-OLED see-through clarity (avoid dark transparent fills)
     const palette = MONSTER_ROSTER[this.monsterKey].palette;
     cloned.traverse((obj) => {
+      if (obj instanceof THREE.SkinnedMesh) {
+        obj.frustumCulled = false;
+      }
       if (obj instanceof THREE.Mesh) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         const upgraded = mats.map((orig) => {
@@ -1133,6 +1152,11 @@ export class MonsterRig {
               m.emissiveIntensity = 0.38;
             }
             m.envMapIntensity = 1.3;
+            this.customMaterials.push({
+              mat: m,
+              baseEmissive: m.emissive.clone(),
+              baseIntensity: m.emissiveIntensity,
+            });
             this.customDisposables.push(m);
             return m;
           }
@@ -1141,6 +1165,28 @@ export class MonsterRig {
         obj.material = Array.isArray(obj.material) ? upgraded : upgraded[0];
       }
     });
+
+    // Attach lightweight weapon trail markers to custom GLB hand bones if present
+    const handL = cloned.getObjectByName('Hand_L');
+    if (handL) {
+      const baseL = new THREE.Object3D();
+      baseL.position.set(0, 0.04, 0);
+      const tipL = new THREE.Object3D();
+      tipL.position.set(0, 0.36, 0);
+      handL.add(baseL, tipL);
+      this.customLeftWeaponBase = baseL;
+      this.customLeftWeaponTip = tipL;
+    }
+    const handR = cloned.getObjectByName('Hand_R');
+    if (handR) {
+      const baseR = new THREE.Object3D();
+      baseR.position.set(0, 0.04, 0);
+      const tipR = new THREE.Object3D();
+      tipR.position.set(0, 0.36, 0);
+      handR.add(baseR, tipR);
+      this.customRightWeaponBase = baseR;
+      this.customRightWeaponTip = tipR;
+    }
 
     this.customModelRoot.add(cloned);
     this.proceduralBodyGroup.visible = false;
@@ -1165,10 +1211,16 @@ export class MonsterRig {
         ko: ['ko', 'death', 'die', 'fall'],
         victory: ['victory', 'win', 'cheer', 'taunt'],
       };
+      const oneShotKeys = new Set(['light', 'heavy', 'hit', 'ko']);
       for (const [key, keywords] of Object.entries(mapping)) {
         const clip = matchClip(keywords);
         if (clip) {
-          this.customActions.set(key, this.customMixer.clipAction(clip));
+          const action = this.customMixer.clipAction(clip);
+          if (oneShotKeys.has(key)) {
+            action.setLoop(THREE.LoopOnce, 1);
+            action.clampWhenFinished = true;
+          }
+          this.customActions.set(key, action);
         }
       }
       if (!this.customActions.has('idle')) {
@@ -1545,13 +1597,26 @@ export class MonsterRig {
     const hitFlash = fighter.hitFlashTimer > 0 ? 1 : 0;
     const overdrive = fighter.overdriveActive ? 1 : 0;
 
-    updateFresnelUniforms(this.fresnelMaterials, {
-      time,
-      hitFlash,
-      damageLevel,
-      overdrive,
-      boost: Math.max(0, emissiveBoost),
-    });
+    if (this.proceduralBodyGroup.visible) {
+      updateFresnelUniforms(this.fresnelMaterials, {
+        time,
+        hitFlash,
+        damageLevel,
+        overdrive,
+        boost: Math.max(0, emissiveBoost),
+      });
+    } else if (this.customMaterials.length > 0) {
+      const customBoost = Math.max(0, emissiveBoost) * 0.55 + overdrive * 0.45;
+      for (const entry of this.customMaterials) {
+        if (hitFlash > 0) {
+          entry.mat.emissive.setHex(0xffffff);
+          entry.mat.emissiveIntensity = entry.baseIntensity + 1.1;
+        } else {
+          entry.mat.emissive.copy(entry.baseEmissive);
+          entry.mat.emissiveIntensity = entry.baseIntensity + customBoost;
+        }
+      }
+    }
 
     if (hitFlash > 0) {
       this.coreMaterial.emissive.setHex(0xffffff);
@@ -1569,14 +1634,19 @@ export class MonsterRig {
         this.rightTrail.clear();
       }
       this.root.updateMatrixWorld(true);
-      this.leftWeaponTip.getWorldPosition(this.tmpTip);
-      this.leftWeaponBase.getWorldPosition(this.tmpBase);
+      const leftTipNode = this.customLeftWeaponTip ?? this.leftWeaponTip;
+      const leftBaseNode = this.customLeftWeaponBase ?? this.leftWeaponBase;
+      const rightTipNode = this.customRightWeaponTip ?? this.rightWeaponTip;
+      const rightBaseNode = this.customRightWeaponBase ?? this.rightWeaponBase;
+
+      leftTipNode.getWorldPosition(this.tmpTip);
+      leftBaseNode.getWorldPosition(this.tmpBase);
       this.arenaContainer.worldToLocal(this.tmpTip);
       this.arenaContainer.worldToLocal(this.tmpBase);
       this.leftTrail.pushSegment(this.tmpTip, this.tmpBase);
 
-      this.rightWeaponTip.getWorldPosition(this.tmpTip);
-      this.rightWeaponBase.getWorldPosition(this.tmpBase);
+      rightTipNode.getWorldPosition(this.tmpTip);
+      rightBaseNode.getWorldPosition(this.tmpBase);
       this.arenaContainer.worldToLocal(this.tmpTip);
       this.arenaContainer.worldToLocal(this.tmpBase);
       this.rightTrail.pushSegment(this.tmpTip, this.tmpBase);
@@ -1666,7 +1736,7 @@ export class MonsterRig {
     // Advance optional custom GLB AnimationMixer synchronized with fighter state
     if (this.customMixer) {
       const desiredKey =
-        fighter.state === 'move'
+        fighter.state === 'move' || fighter.state === 'dash'
           ? 'move'
           : fighter.state === 'light_attack'
             ? 'light'
@@ -1687,15 +1757,25 @@ export class MonsterRig {
                         ? 'victory'
                         : 'idle';
       const resolvedKey = this.customActions.has(desiredKey) ? desiredKey : 'idle';
-      if (resolvedKey !== this.activeCustomClipKey) {
+      const attackKey = fighter.state === 'light_attack' ? (fighter.activeAttack ?? 'light') : '';
+      const shouldTransition =
+        resolvedKey !== this.activeCustomClipKey ||
+        (resolvedKey === 'light' && attackKey !== this.lastCustomAttackKey);
+
+      if (shouldTransition) {
         const prev = this.customActions.get(this.activeCustomClipKey);
         const next = this.customActions.get(resolvedKey);
         if (next) {
           next.reset().fadeIn(0.12).play();
-          if (prev) prev.fadeOut(0.12);
+          if (prev && prev !== next) prev.fadeOut(0.12);
           this.activeCustomClipKey = resolvedKey;
         }
       }
+      const activeAction = this.customActions.get(this.activeCustomClipKey);
+      if (activeAction) {
+        activeAction.setEffectiveTimeScale(fighter.state === 'dash' ? 1.45 : 1.0);
+      }
+      this.lastCustomAttackKey = attackKey;
       this.customMixer.update(dt);
     }
   }
