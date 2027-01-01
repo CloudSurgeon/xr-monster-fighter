@@ -148,7 +148,10 @@ export class MonsterRig {
     const config = MONSTER_ROSTER[monsterKey];
     const p = config.palette;
     const isTall =
-      monsterKey === 'magma-rex' || monsterKey === 'aegis-golem' || monsterKey === 'chrono-titan';
+      monsterKey === 'magma-rex' ||
+      monsterKey === 'aegis-golem' ||
+      monsterKey === 'adam-mech' ||
+      monsterKey === 'chrono-titan';
 
     this.audioAnchor.position.set(0, 0.16, 0);
     this.root.add(this.audioAnchor);
@@ -217,6 +220,9 @@ export class MonsterRig {
         break;
       case 'zephyr-mantis':
         this.buildZephyrMantis(armorMat, accentMat, this.coreMaterial, trimMat);
+        break;
+      case 'adam-mech':
+        this.buildAdamMech(armorMat, accentMat, this.coreMaterial, trimMat);
         break;
       case 'chrono-titan':
         this.buildChronoTitan(armorMat, accentMat, this.coreMaterial, trimMat);
@@ -955,6 +961,72 @@ export class MonsterRig {
     this.buildArticulatedLegs(armorMat, accentMat, trimMat, -0.04, 0.098, 0.024, 0.02, 0.056);
   }
 
+  private buildAdamMech(
+    armorMat: THREE.Material,
+    accentMat: THREE.Material,
+    coreMat: THREE.Material,
+    trimMat: THREE.Material,
+  ): void {
+    const p = MONSTER_ROSTER['adam-mech'].palette;
+    this.torso.position.set(0, 0.195, 0);
+    this.proceduralBodyGroup.add(this.torso);
+
+    const chest = new THREE.Mesh(createSculptedTorsoGeo(0.062, 0.056, 0.092, 0.050, 0.145, 10), armorMat);
+    chest.position.set(0, 0.012, 0);
+    this.torso.add(chest);
+
+    const coreGeo = createHexArmorGeo(0.032, 0.032, 0.008);
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    core.position.set(0, 0.028, 0.072);
+    this.torso.add(core);
+    this.addSculptedHalo(this.torso, coreGeo, p.coreHex, 0.34, 1.48, [0, 0.028, 0.072]);
+
+    // Twin back jump-jets
+    for (const side of [-1, 1] as const) {
+      const jet = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.062, 8), trimMat);
+      jet.position.set(side * 0.042, 0.035, -0.068);
+      jet.rotation.x = 0.35;
+      this.torso.add(jet);
+    }
+
+    // Head
+    this.headGroup.position.set(0, 0.112, 0.01);
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 10), trimMat);
+    this.headGroup.add(helm);
+    this.torso.add(this.headGroup);
+
+    // Armored brawler arms + reinforced gold elbow guards
+    this.leftArm.position.set(-0.115, 0.044, 0.008);
+    this.rightArm.position.set(0.115, 0.044, 0.008);
+    this.leftForearm.position.set(-0.01, -0.055, 0.008);
+    this.rightForearm.position.set(0.01, -0.055, 0.008);
+
+    for (const [arm, forearm, side, baseNode, tipNode] of [
+      [this.leftArm, this.leftForearm, -1, this.leftWeaponBase, this.leftWeaponTip],
+      [this.rightArm, this.rightForearm, 1, this.rightWeaponBase, this.rightWeaponTip],
+    ] as const) {
+      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), accentMat);
+      pauldron.position.set(side * 0.018, 0.024, 0);
+      arm.add(pauldron);
+      const bicep = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.022, 0.056, 8), armorMat);
+      bicep.position.set(side * 0.008, -0.028, 0.004);
+      arm.add(bicep);
+      const elbow = new THREE.Mesh(createBeveledPlateGeo(0.034, 0.042, 0.038, 0.006, 0.8), trimMat);
+      elbow.position.set(side * 0.014, 0.006, -0.022);
+      forearm.add(elbow);
+      const fist = new THREE.Mesh(createBeveledPlateGeo(0.048, 0.072, 0.058, 0.007, 0.82), armorMat);
+      fist.position.set(side * 0.014, -0.024, 0.02);
+      forearm.add(fist);
+      baseNode.position.set(side * 0.014, 0.01, 0.042);
+      tipNode.position.set(side * 0.014, -0.056, 0.072);
+      forearm.add(baseNode, tipNode);
+      arm.add(forearm);
+      this.torso.add(arm);
+    }
+
+    this.buildArticulatedLegs(armorMat, accentMat, trimMat, -0.052, 0.105, 0.044, 0.038, 0.068);
+  }
+
   private buildChronoTitan(
     armorMat: THREE.Material,
     accentMat: THREE.Material,
@@ -1338,6 +1410,7 @@ export class MonsterRig {
     const isHeavyArchetype =
       this.monsterKey === 'magma-rex' ||
       this.monsterKey === 'aegis-golem' ||
+      this.monsterKey === 'adam-mech' ||
       this.monsterKey === 'chrono-titan';
     const breathe = Math.sin(time * (isHeavyArchetype ? 3.2 : 4.5));
     const speed = Math.hypot(fighter.vx, fighter.vz);
@@ -1499,6 +1572,16 @@ export class MonsterRig {
             this.rightArm.rotation.x = -0.15;
             this.bodyPivot.position.y = Math.max(0, 0.04 * (1 - at * 3));
             specialAuraScale = 1.35 + at * 1.5;
+          } else if (this.monsterKey === 'adam-mech') {
+            // Parabolic Meteor Elbow Drop arc & slam (complementing custom GLB clip)
+            const jumpArc = Math.sin(at * Math.PI);
+            this.bodyPivot.position.y = this.customMixer ? jumpArc * 0.035 : jumpArc * 0.115;
+            this.bodyPivot.position.z = 0.055 * at;
+            this.torso.rotation.x = 0.58 * at;
+            this.rightArm.rotation.x = -1.15;
+            this.rightForearm.rotation.x = -1.85;
+            this.leftArm.rotation.x = 0.45;
+            specialAuraScale = 1.25 + (1 - jumpArc) * 1.35;
           } else {
             // Aegis-Golem levitating prism citadel nova
             this.bodyPivot.position.y = 0.08 * (1 - at * 0.6);

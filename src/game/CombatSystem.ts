@@ -547,8 +547,13 @@ function resolveAttack(
     (attacker.monsterKey === 'volt-lynx' || attacker.monsterKey === 'zephyr-mantis');
 
   const effectiveRange =
-    (spec.kind === 'special' && attacker.monsterKey === 'aegis-golem' ? 0.66 : spec.range) *
-    attacker.config.reachMult;
+    (spec.kind === 'special'
+      ? attacker.monsterKey === 'aegis-golem'
+        ? 0.66
+        : attacker.monsterKey === 'adam-mech'
+          ? 0.62
+          : spec.range
+      : spec.range) * attacker.config.reachMult;
 
   const dx = defender.x - attacker.x;
   const dz = defender.z - attacker.z;
@@ -846,8 +851,11 @@ export function collectActiveDangerZones(
         x: f.x,
         z: f.z,
         radius:
-          (f.monsterKey === 'aegis-golem' ? 0.64 : ATTACK_SPECS.special.range) *
-          f.config.reachMult,
+          (f.monsterKey === 'aegis-golem'
+            ? 0.64
+            : f.monsterKey === 'adam-mech'
+              ? 0.62
+              : ATTACK_SPECS.special.range) * f.config.reachMult,
         progress,
         colorHex: f.config.palette.rimHex,
         angle: f.facingAngle,

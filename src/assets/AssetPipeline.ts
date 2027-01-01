@@ -45,6 +45,7 @@ const MONSTER_KEYS: readonly MonsterKey[] = [
   'magma-rex',
   'aegis-golem',
   'zephyr-mantis',
+  'adam-mech',
   'chrono-titan',
 ];
 
@@ -344,6 +345,39 @@ export function createProceduralPortraitCanvas(
       ctx.ellipse(dir * 38, -6, 18, 24, dir * 0.35, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (key === 'adam-mech') {
+    // Fire-red and gold armored mech brawler crest
+    ctx.fillStyle = '#ff3b2f';
+    drawHexOutline(ctx, 0, 8, 56);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd23f';
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    // Shoulder pauldrons
+    ctx.fillStyle = '#ff6228';
+    ctx.beginPath();
+    ctx.moveTo(-70, 26);
+    ctx.lineTo(-42, -16);
+    ctx.lineTo(-22, 6);
+    ctx.lineTo(-34, 42);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(70, 26);
+    ctx.lineTo(42, -16);
+    ctx.lineTo(22, 6);
+    ctx.lineTo(34, 42);
+    ctx.closePath();
+    ctx.fill();
+
+    // Golden hexagonal reactor core
+    ctx.fillStyle = '#ffe066';
+    drawHexOutline(ctx, 0, 22, 22);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    drawHexOutline(ctx, 0, 22, 11);
+    ctx.fill();
   } else {
     // Chrono-Titan: astrolabe halo + crowned kaiju apex helm
     ctx.strokeStyle = '#ffd94a';

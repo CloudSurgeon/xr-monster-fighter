@@ -3,6 +3,7 @@ export type MonsterKey =
   | 'magma-rex'
   | 'aegis-golem'
   | 'zephyr-mantis'
+  | 'adam-mech'
   | 'chrono-titan';
 
 export interface MonsterPalette {
@@ -141,6 +142,32 @@ export const MONSTER_ROSTER: Record<MonsterKey, MonsterConfig> = {
       hudSecondaryCss: '#e4ffff',
     },
   },
+  'adam-mech': {
+    key: 'adam-mech',
+    name: 'ADAM-MECH',
+    title: 'Mech-Suited Brawler',
+    specialName: 'METEOR ELBOW DROP',
+    maxHp: 110,
+    moveSpeedMult: 0.94,
+    dashSpeedMult: 0.98,
+    staminaRegenMult: 1.0,
+    damageMult: 1.16,
+    knockbackMult: 1.18,
+    reachMult: 1.05,
+    parryWindowBonus: 0.02,
+    heavyFootstep: true,
+    palette: {
+      armorHex: 0xff3b2f,
+      accentHex: 0xffb824,
+      coreHex: 0xffd23f,
+      rimHex: 0xff6228,
+      trimHex: 0xffe066,
+      crackHex: 0xff9a1f,
+      trailHex: 0xffae24,
+      hudPrimaryCss: '#ff4838',
+      hudSecondaryCss: '#ffd047',
+    },
+  },
   'chrono-titan': {
     key: 'chrono-titan',
     name: 'CHRONO-TITAN',
@@ -176,6 +203,7 @@ export const MONSTER_LIST: MonsterConfig[] = [
   MONSTER_ROSTER['magma-rex'],
   MONSTER_ROSTER['aegis-golem'],
   MONSTER_ROSTER['zephyr-mantis'],
+  MONSTER_ROSTER['adam-mech'],
 ];
 
 export const ALL_MONSTER_LIST: MonsterConfig[] = [
@@ -190,11 +218,13 @@ export const ALL_MONSTER_LIST: MonsterConfig[] = [
 export function getArcadeOpponents(playerKey: MonsterKey): MonsterKey[] {
   const order: MonsterKey[] =
     playerKey === 'magma-rex'
-      ? ['zephyr-mantis', 'volt-lynx', 'aegis-golem']
-      : playerKey === 'aegis-golem'
+      ? ['zephyr-mantis', 'volt-lynx', 'adam-mech']
+      : playerKey === 'adam-mech'
         ? ['volt-lynx', 'zephyr-mantis', 'magma-rex']
-        : playerKey === 'zephyr-mantis'
-          ? ['volt-lynx', 'aegis-golem', 'magma-rex']
-          : ['zephyr-mantis', 'aegis-golem', 'magma-rex'];
+        : playerKey === 'aegis-golem'
+          ? ['volt-lynx', 'zephyr-mantis', 'magma-rex']
+          : playerKey === 'zephyr-mantis'
+            ? ['volt-lynx', 'aegis-golem', 'magma-rex']
+            : ['zephyr-mantis', 'aegis-golem', 'magma-rex'];
   return order.filter((k) => k !== playerKey);
 }

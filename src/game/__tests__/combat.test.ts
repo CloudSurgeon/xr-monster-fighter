@@ -9,7 +9,15 @@ import { clampArenaScale } from '../../scene/Arena';
 import { Fighter } from '../Fighter';
 import { collectActiveDangerZones, stepCombat } from '../CombatSystem';
 import { AIOpponent, getAIRoundProfile } from '../AIOpponent';
-import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from '../roster';
+import { ALL_MONSTER_LIST, MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from '../roster';
+import { ARENA_THEME_LIST } from '../arenas';
+import {
+  getBossPhase2Quote,
+  getFighterCodex,
+  getPreFightQuote,
+  getStageCodex,
+  getVictoryQuote,
+} from '../codex';
 import {
   buildModifiersFromPerks,
   computeMatchGrade,
@@ -69,11 +77,56 @@ describe('Gamepad radial deadzone', () => {
 });
 
 describe('Roster & Arena Scale', () => {
-  it('defines 4 distinct fighters and gives Aegis-Golem an extended parry window', () => {
-    expect(MONSTER_LIST).toHaveLength(4);
+  it('defines 5 distinct fighters including Adam-Mech and gives Aegis-Golem an extended parry window', () => {
+    expect(MONSTER_LIST).toHaveLength(5);
     const golem = new Fighter('player', 'aegis-golem');
     expect(golem.getEffectiveParryWindow()).toBeCloseTo(PARRY_WINDOW + 0.07, 4);
     expect(golem.maxHp).toBe(MONSTER_ROSTER['aegis-golem'].maxHp);
+
+    const adam = new Fighter('player', 'adam-mech');
+    expect(adam.config.name).toBe('ADAM-MECH');
+    expect(adam.config.specialName).toBe('METEOR ELBOW DROP');
+    expect(adam.maxHp).toBe(110);
+  });
+
+  it('provides complete narrative codex entries for all 6 fighters and 4 arenas', () => {
+    for (const m of ALL_MONSTER_LIST) {
+      const c = getFighterCodex(m.key);
+      expect(c.name).toBe(m.name);
+      expect(c.signature_special).toBe(m.specialName);
+      expect(c.codex_bio.length).toBeGreaterThan(40);
+      expect(getVictoryQuote(m.key).length).toBeGreaterThan(10);
+      expect(getPreFightQuote(m.key, 'adam-mech').length).toBeGreaterThan(10);
+    }
+    expect(getBossPhase2Quote('chrono-titan')).toBeTruthy();
+    for (const arena of ARENA_THEME_LIST) {
+      const s = getStageCodex(arena.key);
+      expect(s.lore_blurb.length).toBeGreaterThan(20);
+    }
+  });
+
+  it('leaps forward and emits a special_strike event for Adam-Mech Meteor Elbow Drop', () => {
+    const adam = new Fighter('player', 'adam-mech');
+    const opp = new Fighter('ai', 'magma-rex');
+    adam.x = -0.45;
+    opp.x = 0.25;
+    adam.special = adam.maxSpecial;
+    const startX = adam.x;
+
+    const idle = createEmptyInput();
+    stepCombat(adam, opp, { ...idle, specialPressed: true }, idle, 0.016);
+    expect(adam.activeAttack).toBe('special');
+
+    let sawSpecialStrike = false;
+    for (let i = 0; i < 40; i += 1) {
+      const res = stepCombat(adam, opp, idle, idle, 0.02);
+      if (res.events.some((e) => e.type === 'special_strike' && e.monsterKey === 'adam-mech')) {
+        sawSpecialStrike = true;
+        break;
+      }
+    }
+    expect(sawSpecialStrike).toBe(true);
+    expect(adam.x).toBeGreaterThan(startX);
   });
 
   it('builds a 3-stage arcade ladder excluding the player fighter', () => {

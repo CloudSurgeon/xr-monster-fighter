@@ -34,6 +34,7 @@ import type {
 } from './progression';
 import { MONSTER_LIST, MONSTER_ROSTER, getArcadeOpponents } from './roster';
 import type { MonsterKey } from './roster';
+import { getBossPhase2Quote } from './codex';
 import { Fighter } from './Fighter';
 import { collectActiveDangerZones, stepCombat } from './CombatSystem';
 import { AIOpponent } from './AIOpponent';
@@ -2071,6 +2072,11 @@ export class GameEngine {
             this.vfx.spawnEnergyPillar(ev.x, ev.z, 0x28ff9c, 0.28, 0.55);
             this.vfx.spawnDamageNumber(12, ev.x, 0.30, ev.z, 'heal');
             this.audio.play('prismNova', ev.attacker, 0.92);
+          } else if (ev.monsterKey === 'adam-mech') {
+            this.vfx.spawnEnergyPillar(ev.x, ev.z, 0xffb824, 0.26, 0.58);
+            this.vfx.spawnShockwave(ev.x, 0.04, ev.z, 0xff4838, 0.38, 3.8, 0.48);
+            this.audio.play('special', ev.attacker, 0.88);
+            this.audio.play('magmaErupt', ev.attacker, 0.72);
           } else {
             this.audio.play('special', ev.attacker, 0.88);
           }
@@ -2084,6 +2090,10 @@ export class GameEngine {
           } else if (ev.monsterKey === 'zephyr-mantis') {
             this.vfx.spawnShockwave(ev.x, 0.14, ev.z, 0xa8ff2e, 0.35, 2.2, 0.28);
             this.audio.play('scytheVortex', ev.attacker, 0.78);
+          } else if (ev.monsterKey === 'adam-mech') {
+            this.vfx.spawnShockwave(ev.x, 0.04, ev.z, 0xffb824, 0.35, 3.2, 0.38);
+            this.vfx.spawnSparks(ev.x, 0.2, ev.z, 0xff4838, 18, 2.2);
+            this.arena.spawnGroundCrack(ev.x, ev.z, 0xffae24, 1.1);
           }
           break;
         }
@@ -2195,6 +2205,10 @@ export class GameEngine {
           this.arena.triggerFloorRipple(ev.x, ev.z, 0xe458ff, 0.85);
           this.vfx.spawnCallout('PHASE 2 ENRAGE!', ev.x, 0.50, ev.z, '#e458ff', 1.3);
           this.setBanner('TITAN PHASE 2 · RING SHRINKING!', '#e458ff', 1.6);
+          const phase2Quote = getBossPhase2Quote(this.aiMonsterKey);
+          if (phase2Quote) {
+            this.callbacks.onNotice?.(`${MONSTER_ROSTER[this.aiMonsterKey].name}: "${phase2Quote}"`);
+          }
           this.audio.play('bossPhase', ev.fighter, 0.98);
           this.audio.playAnnouncer('bossIntro', 0.92);
           this.inputManager.rumble(1.0, 0.9, 300);

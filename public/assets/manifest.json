@@ -4,14 +4,16 @@
     "magma-rex": "/assets/portraits/magma-rex.jpg",
     "aegis-golem": "/assets/portraits/aegis-golem.jpg",
     "zephyr-mantis": "/assets/portraits/zephyr-mantis.jpg",
-    "chrono-titan": "/assets/portraits/chrono-titan.jpg"
+    "chrono-titan": "/assets/portraits/chrono-titan.jpg",
+    "adam-mech": "/assets/portraits/adam-mech.jpg"
   },
   "models": {
     "volt-lynx": "/assets/models/volt-lynx.glb",
     "zephyr-mantis": "/assets/models/zephyr-mantis.glb",
     "chrono-titan": "/assets/models/chrono-titan.glb",
     "aegis-golem": "/assets/models/aegis-golem.glb",
-    "magma-rex": "/assets/models/magma-rex.glb"
+    "magma-rex": "/assets/models/magma-rex.glb",
+    "adam-mech": "/assets/models/adam-mech.glb"
   },
   "textures": {
     "arenaHex": "/assets/textures/arena-hex.jpg",

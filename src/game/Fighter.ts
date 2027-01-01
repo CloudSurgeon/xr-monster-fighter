@@ -817,6 +817,38 @@ export class Fighter {
           z: this.z,
         });
       }
+    } else if (this.monsterKey === 'adam-mech') {
+      // Meteor Elbow Drop: rocket leap toward opponent followed by high-impact slam
+      if (this.specialStepCount === 0) {
+        this.specialStepCount = 1;
+        const dx = opponentX - this.x;
+        const dz = opponentZ - this.z;
+        const dist = Math.hypot(dx, dz);
+        const nx = dist > 1e-4 ? dx / dist : this.getForwardX();
+        const nz = dist > 1e-4 ? dz / dist : this.getForwardZ();
+        if (dist > 0.24) {
+          const leapDist = Math.min(dist - 0.16, 0.36);
+          this.x += nx * leapDist;
+          this.z += nz * leapDist;
+          const maxD = Math.max(0.18, effectiveArenaRadius - this.radius);
+          const cd = Math.hypot(this.x, this.z);
+          if (cd > maxD && cd > 1e-6) {
+            this.x = (this.x / cd) * maxD;
+            this.z = (this.z / cd) * maxD;
+          }
+        }
+        this.faceTowards(opponentX, opponentZ, 1);
+        this.vx = nx * 0.65;
+        this.vz = nz * 0.65;
+        events.push({
+          type: 'special_strike',
+          attacker: this.id,
+          monsterKey: 'adam-mech',
+          step: 1,
+          x: this.x,
+          z: this.z,
+        });
+      }
     }
   }
 

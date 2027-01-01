@@ -150,11 +150,17 @@
           Wins <b id="rec-wins">0</b> · Combo <b id="rec-combo">0</b> · Wave <b id="rec-wave">0</b> · Titans <b id="rec-boss">0</b>
         </div>
 
-        <button id="title-controller-btn" class="hud-btn hud-btn-ghost title-corner-btn" type="button">
-          <span id="title-pad-dot" class="status-dot" aria-hidden="true"></span>
-          <span>Controller Test</span>
-          <kbd>T</kbd>
-        </button>
+        <div class="title-corner-actions">
+          <button id="title-codex-btn" class="hud-btn hud-btn-ghost" type="button">
+            <span>Codex</span>
+            <kbd>C</kbd>
+          </button>
+          <button id="title-controller-btn" class="hud-btn hud-btn-ghost" type="button">
+            <span id="title-pad-dot" class="status-dot" aria-hidden="true"></span>
+            <span>Controller Test</span>
+            <kbd>T</kbd>
+          </button>
+        </div>
 
         <div class="title-header">
           <h1 class="game-title">AURA ARENA</h1>
@@ -215,7 +221,7 @@
             </button>
           </div>
 
-          <!-- Row 2: 4-Fighter Roster Selector (+ P2 Chip in 2P VS / AI vs AI) -->
+          <!-- Row 2: 5-Fighter Roster Selector (+ P2 Chip in 2P VS / AI vs AI) -->
           <div class="fighter-row" role="group" aria-label="Select Fighter">
             <button
               id="fighter-volt-lynx"
@@ -258,6 +264,16 @@
               <span>Zephyr-Mantis</span>
             </button>
             <button
+              id="fighter-adam-mech"
+              class="fighter-chip"
+              type="button"
+              data-fighter="adam-mech"
+              style="--chip-accent: #ff4838"
+            >
+              <img class="chip-portrait" data-portrait="adam-mech" alt="" />
+              <span>Adam-Mech</span>
+            </button>
+            <button
               id="p2-fighter-btn"
               class="fighter-chip p2-chip"
               type="button"
@@ -269,6 +285,7 @@
             </button>
           </div>
 
+          <p id="title-lore-strip" class="title-lore-strip"></p>
           <p id="xr-status-text" class="xr-status-text">Checking WebXR AR support…</p>
           <!-- Row 3: Primary CTAs -->
           <div class="cta-row">
@@ -314,6 +331,9 @@
       <!-- Interactive Controller Tester Overlay -->
       <div id="controller-tester-modal" class="controller-modal" hidden></div>
 
+      <!-- Narrative Codex Overlay -->
+      <div id="codex-modal" class="controller-modal codex-modal" hidden></div>
+
       <!-- Match-end Scorecard & Action Prompt -->
       <div id="match-end-actions" class="match-end-actions" hidden>
         <div class="scorecard-head">
@@ -327,6 +347,7 @@
           <div class="stat-box"><span class="stat-k">Counters/Clashes</span><b id="stat-tech">0/0</b></div>
         </div>
         <div id="scorecard-records" class="scorecard-records" hidden></div>
+        <p id="match-end-quote" class="match-end-quote"></p>
         <div class="cta-row">
           <button id="rematch-btn" class="hud-btn hud-btn-primary hud-btn-lg" type="button">
             Rematch <kbd>Enter</kbd>
@@ -339,18 +360,21 @@
 
       <!-- Non-blocking Round 1 VS Matchup Splash (Desktop only, hidden outside Round 1 intro) -->
       <div id="vs-splash" class="vs-splash" hidden aria-hidden="true">
-        <div id="vs-p1-card" class="vs-card">
-          <img id="vs-p1-img" class="vs-portrait" alt="" />
-          <span id="vs-p1-name" class="vs-name">VOLT-LYNX</span>
+        <div class="vs-splash-inner">
+          <div id="vs-p1-card" class="vs-card">
+            <img id="vs-p1-img" class="vs-portrait" alt="" />
+            <span id="vs-p1-name" class="vs-name">VOLT-LYNX</span>
+          </div>
+          <div class="vs-center">
+            <span class="vs-emblem">VS</span>
+            <span id="vs-arena-label" class="vs-arena">AURA DECK</span>
+          </div>
+          <div id="vs-p2-card" class="vs-card vs-card-right">
+            <img id="vs-p2-img" class="vs-portrait" alt="" />
+            <span id="vs-p2-name" class="vs-name">MAGMA-REX</span>
+          </div>
         </div>
-        <div class="vs-center">
-          <span class="vs-emblem">VS</span>
-          <span id="vs-arena-label" class="vs-arena">AURA DECK</span>
-        </div>
-        <div id="vs-p2-card" class="vs-card vs-card-right">
-          <img id="vs-p2-img" class="vs-portrait" alt="" />
-          <span id="vs-p2-name" class="vs-name">MAGMA-REX</span>
-        </div>
+        <p id="vs-quote" class="vs-quote"></p>
       </div>
 
       <!-- Error / info toast -->

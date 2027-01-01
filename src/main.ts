@@ -5,7 +5,9 @@ import { ARENA_THEMES } from './game/arenas';
 import type { ArenaThemeKey } from './game/arenas';
 import { MONSTER_LIST, MONSTER_ROSTER } from './game/roster';
 import type { MonsterKey } from './game/roster';
+import { getFighterCodex, getPreFightQuote, getStageCodex, getVictoryQuote } from './game/codex';
 import type { GameMode, PracticeChecklist } from './game/types';
+import { CodexModal } from './ui/CodexModal';
 import { ControllerTester } from './ui/ControllerTester';
 
 function getEl<T extends HTMLElement>(id: string): T {
@@ -18,8 +20,10 @@ function getEl<T extends HTMLElement>(id: string): T {
 
 const sceneContainer = getEl<HTMLDivElement>('scene-container');
 const titleOverlay = getEl<HTMLElement>('title-overlay');
+const titleCodexBtn = getEl<HTMLButtonElement>('title-codex-btn');
 const titleControllerBtn = getEl<HTMLButtonElement>('title-controller-btn');
 const titlePadDot = getEl<HTMLSpanElement>('title-pad-dot');
+const titleLoreStrip = getEl<HTMLParagraphElement>('title-lore-strip');
 const recWinsEl = getEl<HTMLElement>('rec-wins');
 const recComboEl = getEl<HTMLElement>('rec-combo');
 const recWaveEl = getEl<HTMLElement>('rec-wave');
@@ -40,8 +44,10 @@ const practiceResetChecksBtn = getEl<HTMLButtonElement>('practice-reset-checks-b
 const pauseDock = getEl<HTMLElement>('pause-dock');
 const perkDraftDock = getEl<HTMLElement>('perk-draft-dock');
 const controllerTesterModal = getEl<HTMLDivElement>('controller-tester-modal');
+const codexModalEl = getEl<HTMLDivElement>('codex-modal');
 const matchEndActions = getEl<HTMLDivElement>('match-end-actions');
 const matchEndLabel = getEl<HTMLParagraphElement>('match-end-label');
+const matchEndQuoteEl = getEl<HTMLParagraphElement>('match-end-quote');
 const scorecardGradeEl = getEl<HTMLSpanElement>('scorecard-grade');
 const statDmgEl = getEl<HTMLElement>('stat-dmg');
 const statComboEl = getEl<HTMLElement>('stat-combo');
@@ -116,6 +122,7 @@ const vsP2Card = getEl<HTMLDivElement>('vs-p2-card');
 const vsP2Img = getEl<HTMLImageElement>('vs-p2-img');
 const vsP2Name = getEl<HTMLSpanElement>('vs-p2-name');
 const vsArenaLabel = getEl<HTMLSpanElement>('vs-arena-label');
+const vsQuoteEl = getEl<HTMLParagraphElement>('vs-quote');
 const checklistItems = Array.from(
   practiceChecklistEl.querySelectorAll<HTMLLIElement>('li[data-check]'),
 );
@@ -224,6 +231,15 @@ const tester = new ControllerTester(controllerTesterModal, {
   },
 });
 
+const codexModal = new CodexModal(codexModalEl, {
+  getPortraitUrl: (key) => engine.assets.getPortraitUrl(key),
+  getArenaThumbUrl: (key) => engine.assets.getArenaThumbUrl(key),
+  onClose: () => {
+    codexModal.setOpen(false);
+    syncUI(engine.getSnapshot());
+  },
+});
+
 function refreshPortraitAvatars(): void {
   for (const img of portraitImgs) {
     const key = img.dataset.portrait as MonsterKey | undefined;
@@ -253,8 +269,16 @@ function syncUI(snap: HudSnapshot): void {
   const inTitle = snap.phase === 'title';
   const inMatchEnd = snap.phase === 'match_end';
   const inPractice = snap.mode === 'training' && !inTitle;
+  if ((!inTitle || snap.xrActive || snap.controllerTesterOpen) && codexModal.isOpen()) {
+    codexModal.setOpen(false);
+  }
 
-  titleOverlay.hidden = !inTitle || snap.xrActive || snap.placementActive || snap.controllerTesterOpen;
+  titleOverlay.hidden =
+    !inTitle ||
+    snap.xrActive ||
+    snap.placementActive ||
+    snap.controllerTesterOpen ||
+    codexModal.isOpen();
   matchToolbar.hidden = inTitle || snap.xrActive;
   practicePanel.hidden =
     !inPractice ||
@@ -299,6 +323,13 @@ function syncUI(snap: HudSnapshot): void {
     vsP2Name.textContent = p2Cfg.name.toUpperCase();
     if (p2Url && vsP2Img.src !== p2Url) vsP2Img.src = p2Url;
     vsArenaLabel.textContent = ARENA_THEMES[snap.arenaTheme].name;
+    vsQuoteEl.textContent = `${p1Cfg.name}: "${getPreFightQuote(snap.playerMonsterKey, snap.aiMonsterKey)}"`;
+  }
+
+  if (inTitle) {
+    const fCodex = getFighterCodex(snap.playerMonsterKey);
+    const sCodex = getStageCodex(snap.arenaTheme);
+    titleLoreStrip.textContent = `${fCodex.name}: ${fCodex.fighting_style_tagline}  ·  ${sCodex.name}: ${sCodex.lore_blurb}`;
   }
 
   // Records pill on Title
@@ -530,6 +561,9 @@ function syncUI(snap: HudSnapshot): void {
       scorecardRecordsEl.hidden = true;
       scorecardRecordsEl.innerHTML = '';
     }
+
+    const winnerKey = playerWon ? snap.playerMonsterKey : snap.aiMonsterKey;
+    matchEndQuoteEl.textContent = `${MONSTER_ROSTER[winnerKey].name}: "${getVictoryQuote(winnerKey)}"`;
   }
 
   titlePadDot.classList.toggle('connected', snap.gamepadConnected);
@@ -552,6 +586,7 @@ const engine = new GameEngine(sceneContainer, {
   onDiagnostics: (diag) => tester.update(diag),
   onAssetsChange: () => {
     refreshPortraitAvatars();
+    codexModal.refresh();
     syncUI(engine.getSnapshot());
   },
   onMenuNav: (nav) => {
@@ -697,7 +732,13 @@ p2FighterBtn.addEventListener('click', () => {
   cycleP2Monster();
 });
 
-// Primary CTAs & Controller Tester triggers
+// Primary CTAs & Codex / Controller Tester triggers
+titleCodexBtn.addEventListener('click', () => {
+  blurButton(titleCodexBtn);
+  const snap = engine.getSnapshot();
+  codexModal.setOpen(!codexModal.isOpen(), snap.playerMonsterKey);
+  syncUI(snap);
+});
 titleControllerBtn.addEventListener('click', () => {
   blurButton(titleControllerBtn);
   engine.toggleControllerTester();
@@ -861,12 +902,22 @@ xrExitBtn.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (e) => {
+  const snap = engine.getSnapshot();
+  if (e.key === 'Escape' && codexModal.isOpen()) {
+    codexModal.setOpen(false);
+    syncUI(snap);
+    return;
+  }
+  if ((e.key === 'c' || e.key === 'C') && snap.phase === 'title' && !snap.xrActive && !snap.controllerTesterOpen) {
+    codexModal.setOpen(!codexModal.isOpen(), snap.playerMonsterKey);
+    syncUI(snap);
+    return;
+  }
   if (e.key === '?' || (e.code === 'Slash' && e.shiftKey)) {
     controlsVisible = !controlsVisible;
     syncUI(engine.getSnapshot());
     return;
   }
-  const snap = engine.getSnapshot();
   if (snap.perkDraftActive && (e.key === '1' || e.key === '2' || e.key === '3')) {
     engine.selectSurvivalPerk(Number(e.key) - 1);
   }

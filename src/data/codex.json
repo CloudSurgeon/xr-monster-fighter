@@ -1,0 +1,133 @@
+{
+  "fighters": {
+    "volt-lynx": {
+      "name": "VOLT-LYNX",
+      "title": "Cyber-Beast",
+      "palette": ["Electric Cyan", "Blue"],
+      "archetype": "Fast agile striker",
+      "signature_special": "PLASMA BLINK BARRAGE",
+      "codex_bio": "Forged from illicit high-frequency relay code, VOLT-LYNX flickers across living-room geometry faster than optical sensors can track. Its cyan plasma claws superheat the air with every micro-teleport, turning tabletop edges into lethal launchpads. When its capacitor core peaks, it unleashes PLASMA BLINK BARRAGE, fracturing into afterimages that overwhelm opponents from every angle at once.",
+      "fighting_style_tagline": "Hyper-agile striker shredding guards with lightning.",
+      "pre_fight_intro_quote": "Blink once and you'll miss your own knockout.",
+      "rival_intro_callouts": {
+        "zephyr-mantis": "You bring blades to a speed-of-light fight—cute.",
+        "magma-rex": "All that armor just makes you a bigger lightning rod.",
+        "adam-mech": "Sweet jump-jets, tin man—try landing one elbow on a ghost.",
+        "chrono-titan": "Try freezing time when I'm already ten frames ahead of you!"
+      },
+      "victory_quote": "Too slow to render, too late to block."
+    },
+    "magma-rex": {
+      "name": "MAGMA-REX",
+      "title": "Armored Brute",
+      "palette": ["Crimson", "Molten Orange"],
+      "archetype": "Heavy powerhouse",
+      "signature_special": "MAGMA GEYSER WAVE",
+      "codex_bio": "Built on an overclocked geothermal combat kernel, MAGMA-REX stomps into the projection field like a miniature extinction event. Vented obsidian plates barely contain the molten orange furnace roaring inside its chest, letting it shrug off glancing blows to land bone-rattling haymakers. One stomp triggers MAGMA GEYSER WAVE, ripping a cascade of holographic lava straight across the floor.",
+      "fighting_style_tagline": "Molten juggernaut built to shatter every defense.",
+      "pre_fight_intro_quote": "Hope your floor is fireproof—I don't fight light.",
+      "rival_intro_callouts": {
+        "aegis-golem": "Pretty glass shield—let's see how fast it melts.",
+        "volt-lynx": "Zip around all you want, spark-cat; I only need one grab.",
+        "adam-mech": "Red and gold? Cute imitation—let's see if your elbow beats real lava!",
+        "chrono-titan": "Big crown, big frame—even bigger crater when I drop you!"
+      },
+      "victory_quote": "Nothing left on the board but ash and static."
+    },
+    "aegis-golem": {
+      "name": "AEGIS-GOLEM",
+      "title": "Crystal Titan",
+      "palette": ["Emerald", "Gold"],
+      "archetype": "Wide-parry crystalline tank",
+      "signature_special": "PRISM CITADEL NOVA",
+      "codex_bio": "Compiled from ancient security lattices and gilded prism shards, AEGIS-GOLEM anchors the center of any AR duel with unshakable poise. Its wide crystalline arms refract incoming strikes into kinetic charge, turning an opponent's best combo into their worst mistake. At full resonance, it detonates PRISM CITADEL NOVA, flooding the ring in a blinding emerald-and-gold shockwave.",
+      "fighting_style_tagline": "Immovable crystal fortress punishing reckless aggression.",
+      "pre_fight_intro_quote": "Strike first—my facets are already calculating your defeat.",
+      "rival_intro_callouts": {
+        "magma-rex": "Brute heat cracks stone, never perfected crystal.",
+        "zephyr-mantis": "Every slash you throw only sharpens my counter.",
+        "adam-mech": "Fall from as high as you like, Brawler—my guard holds firm.",
+        "chrono-titan": "Time erodes empires, Titan—let it break against my walls."
+      },
+      "victory_quote": "Unbroken, unmoved, and absolute."
+    },
+    "zephyr-mantis": {
+      "name": "ZEPHYR-MANTIS",
+      "title": "Cyber-Mantis",
+      "palette": ["Acid-Lime", "Teal"],
+      "archetype": "Long-reach high-mobility duelist",
+      "signature_special": "CYCLONE VORTEX",
+      "codex_bio": "Engineered as an acrobatic perimeter hunter, ZEPHYR-MANTIS glides across the projection plane on razor-thin aero-foils glowing acid-lime and teal. Its telescoping scythes outrange nearly every brawler in the arena, carving clean hit-and-run arcs before a counter can even start. When it locks onto a target, CYCLONE VORTEX drags rivals off their feet into a shredding spiral of neon wind.",
+      "fighting_style_tagline": "Razor-reach aerial duelist controlling every angle.",
+      "pre_fight_intro_quote": "Step into my reach and you're already in pieces.",
+      "rival_intro_callouts": {
+        "volt-lynx": "Speed without precision is just static—watch a real surgeon work.",
+        "aegis-golem": "Hide behind those gems; I'll carve right through the seams.",
+        "adam-mech": "Heavy armor, heavy thrusters—even louder when you crash.",
+        "chrono-titan": "Even an apex kaiju bleeds when you cut off its air."
+      },
+      "victory_quote": "Clean lines, zero drag, total domination."
+    },
+    "adam-mech": {
+      "name": "ADAM-MECH",
+      "title": "Mech-Suited Brawler",
+      "palette": ["Fire Red", "Metallic Gold"],
+      "archetype": "Heavy-hitting mech striker",
+      "signature_special": "METEOR ELBOW DROP",
+      "codex_bio": "Strapped into a custom fire-red and metallic gold exo-rig built for maximum impact, ADAM-MECH brings relentless human grit into the holographic arena. Twin back-mounted jump-jets rocket his armored frame straight above the fray while reinforced gold elbow guards glow white-hot with kinetic charge. When he locks onto an opening, he unleashes METEOR ELBOW DROP—crashing down like a flaming comet that rattles the entire tabletop.",
+      "fighting_style_tagline": "Rocket-boosted heavy striker dropping meteoric elbow finishers.",
+      "pre_fight_intro_quote": "Thrusters primed, elbow locked—hope you're ready for impact.",
+      "rival_intro_callouts": {
+        "magma-rex": "Nice furnace, Rex—mind if I test my armor on it?",
+        "volt-lynx": "Can't dodge a shockwave when I drop from overhead.",
+        "aegis-golem": "Let's see how much pressure those gold-trimmed crystals can take.",
+        "zephyr-mantis": "Fancy scythes—good luck cutting through reinforced plate.",
+        "chrono-titan": "Time's up, Titan. Catch this elbow from orbit!"
+      },
+      "victory_quote": "Heavy armor, clean landing, fight over."
+    },
+    "chrono-titan": {
+      "name": "CHRONO-TITAN",
+      "title": "Kaiju Apex Boss",
+      "palette": ["Violet", "Bright Gold"],
+      "archetype": "Towering 2-phase armored boss",
+      "signature_special": "CHRONO NOVA PULSE",
+      "codex_bio": "Towering over the tabletop in violet armor trimmed with blazing gold, CHRONO-TITAN is the rogue sovereign protocol that hijacks AURA projections from the inside out. Its heavy temporal gauntlets distort spatial boundaries, forcing challengers into a desperate two-phase gauntlet as the arena itself collapses inward. When its golden core flares, CHRONO NOVA PULSE warps the entire projection field in a devastating wave of dilated force.",
+      "fighting_style_tagline": "Time-warping apex boss crushing shrinking arenas.",
+      "pre_fight_intro_quote": "Your timeline ends the second this ring locks.",
+      "rival_intro_callouts": {
+        "aegis-golem": "A relic shield trying to hold back eternity—how quaint.",
+        "volt-lynx": "Run across every millisecond; I own the clock.",
+        "adam-mech": "Mortal grit inside borrowed steel—shatter before the sovereign."
+      },
+      "phase_2_enrage_quote": "ENOUGH! Collapse the perimeter—nowhere left to run, nowhere left in time!",
+      "victory_quote": "Erased from the arena, and from history."
+    }
+  },
+  "stages": {
+    "cyber-deck": {
+      "name": "AURA Deck",
+      "subtitle": "Classic holographic duel ring",
+      "mechanic": "Wall-splat pylons",
+      "lore_blurb": "The flagship holographic duel ring, ringed by reinforced force pylons that rebound airborne fighters straight back into combo range."
+    },
+    "storm-deck": {
+      "name": "Storm Deck",
+      "subtitle": "High-voltage perimeter pylons",
+      "mechanic": "Shock stun",
+      "lore_blurb": "An overclocked relay platform lined with high-voltage perimeter pylons that jolt careless fighters with brief arc-lightning stuns on contact."
+    },
+    "magma-caldera": {
+      "name": "Magma Caldera",
+      "subtitle": "Volcanic vent ring",
+      "mechanic": "Erupting floor vents",
+      "lore_blurb": "A superheated tectonic projection ring whose glowing floor vents erupt on a rhythmic timer, forcing relentless footwork over molten hazards."
+    },
+    "prism-nexus": {
+      "name": "Prism Nexus",
+      "subtitle": "Crystal energy core",
+      "mechanic": "Spawned HP shield & special orbs",
+      "lore_blurb": "A crystalline energy core that periodically materializes shimmering shield and special-meter orbs across the floor, turning every match into a frantic race for control."
+    }
+  }
+}
