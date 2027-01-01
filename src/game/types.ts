@@ -581,4 +581,5 @@ export interface HudInputTelemetry {
   stickX: number;
   stickY: number;
   activeLabels: string[];
+  debugLine?: string;
 }

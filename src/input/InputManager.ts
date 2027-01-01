@@ -306,6 +306,7 @@ export class InputManager {
   private p2GamepadLabel = 'No P2 Pad';
 
   private connectedEventCount = 0;
+  private lastDebugLine = 'SRC:none | AX:0.0,0.0 | DP:- | BTN:- | KEY:-';
   private readonly eventGamepads = new Map<number, Gamepad>();
   private readonly prevAxesByKey = new Map<string, number[]>();
   private readonly restAxesByKey = new Map<string, number[]>();
@@ -490,7 +491,12 @@ export class InputManager {
       stickX: diag.leftStickOut.x,
       stickY: diag.leftStickOut.y,
       activeLabels: labels.slice(0, 6),
+      debugLine: this.lastDebugLine,
     };
+  }
+
+  public getCompactDebugLine(): string {
+    return this.lastDebugLine;
   }
 
   private getFreshActiveGamepad(): Gamepad | null {
@@ -574,6 +580,46 @@ export class InputManager {
     this.p2HeavyBufferTimer = 0;
     this.p2DashBufferTimer = 0;
     this.p2SpecialBufferTimer = 0;
+  }
+
+  public resetMenuEdges(): void {
+    this.keyLightQueued = false;
+    this.keyHeavyQueued = false;
+    this.keyDashQueued = false;
+    this.keyBlockJustPressed = false;
+    this.keySpecialQueued = false;
+    this.keyRecenterQueued = false;
+    this.keyEnterQueued = false;
+    this.keyStartQueued = false;
+    this.keyEscapeQueued = false;
+    this.p2KeyLightQueued = false;
+    this.p2KeyHeavyQueued = false;
+    this.p2KeyDashQueued = false;
+    this.p2KeyBlockJustPressed = false;
+    this.p2KeySpecialQueued = false;
+    this.xrSelectQueued = false;
+    this.xrSqueezeQueued = false;
+    this.prevNavX = 0;
+    this.prevNavY = 0;
+    this.navRepeatTimer = 0;
+    this.startHoldTimer = 0;
+    this.selectHoldTimer = 0;
+    this.startHoldTriggered = false;
+    this.selectHoldTriggered = false;
+
+    const livePad = this.getFreshActiveGamepad();
+    if (livePad) {
+      const startNow = this.isPressed(livePad, this.bindings.start);
+      const selectNow = this.isPressed(livePad, this.bindings.select);
+      this.prevButtons.light = this.isPressed(livePad, this.bindings.light);
+      this.prevButtons.dash = this.isPressed(livePad, this.bindings.dash);
+      this.prevButtons.start = startNow;
+      this.prevButtons.select = selectNow;
+      if (startNow) this.startHoldTriggered = true;
+      if (selectNow) this.selectHoldTriggered = true;
+    } else if (this.prevButtons.start) {
+      this.startHoldTriggered = true;
+    }
   }
 
   public poll(
@@ -660,15 +706,13 @@ export class InputManager {
           dpadRight = dpadRight || xrDpad.right;
         }
 
-        // In Auto mode, still honor a paired Bluetooth gamepad's D-pad & stick while an XR input source is active
-        if (active.source === 'xr' && this.preferredDeviceKey === null) {
-          const btPad = collected.candidates.find(
-            (c) =>
-              c.source === 'gamepad' &&
-              !PHANTOM_HID_ID_RE.test(c.id) &&
-              this.scoreCandidate(c) >= 40,
-          );
-          if (btPad) {
+        // Still honor paired Bluetooth gamepad D-pad & stick while an XR input source is active
+        // (even if pinned to an xr:* source or if a non-standard controller ID contains words like 'virtual'/'keyboard').
+        if (active.source === 'xr' && !(this.preferredDeviceKey?.startsWith('gp:'))) {
+          const btPads = collected.candidates
+            .filter((c) => this.isUsableBtGamepad(c))
+            .sort((a, b) => this.scoreCandidate(b) - this.scoreCandidate(a));
+          for (const btPad of btPads) {
             const btStick = applyRadialDeadzone(
               btPad.gamepad.axes[0] ?? 0,
               btPad.gamepad.axes[1] ?? 0,
@@ -954,6 +998,7 @@ export class InputManager {
     }
     this.prevNavX = curNavX;
     this.prevNavY = curNavY;
+    this.lastDebugLine = this.buildCompactDebugLine(collected, active, curNavX, curNavY);
 
     const navConfirm = !suspendGameplay && (gpLightPressed || this.keyEnterQueued || this.keyLightQueued);
     const navBack = !suspendGameplay && (gpDashPressed || this.keyEscapeQueued);
@@ -1441,18 +1486,14 @@ export class InputManager {
       this.preferredDeviceKey = null;
     }
 
-    // 2. Auto-switch on live button/axis/D-pad activity (prefer real BT gamepad over XR pointer if both active)
+    // 2. Auto-switch on live button/axis/D-pad activity (prefer highest-scoring usable BT gamepad over XR pointer)
     if (activeSet.size > 0) {
-      const activeBtPad = candidates.find(
-        (c) =>
-          activeSet.has(c.key) &&
-          c.source === 'gamepad' &&
-          !PHANTOM_HID_ID_RE.test(c.id) &&
-          this.scoreCandidate(c) >= 40,
-      );
-      if (activeBtPad) {
-        this.lastActiveDeviceKey = activeBtPad.key;
-        return activeBtPad;
+      const activeBtPads = candidates
+        .filter((c) => activeSet.has(c.key) && this.isUsableBtGamepad(c))
+        .sort((a, b) => this.scoreCandidate(b) - this.scoreCandidate(a));
+      if (activeBtPads.length > 0) {
+        this.lastActiveDeviceKey = activeBtPads[0].key;
+        return activeBtPads[0];
       }
       if (this.lastActiveDeviceKey && activeSet.has(this.lastActiveDeviceKey)) {
         const stickyActive = candidates.find((c) => c.key === this.lastActiveDeviceKey);
@@ -1465,7 +1506,7 @@ export class InputManager {
       }
     }
 
-    // 3. Keep sticky last-active slot unless it looks like a phantom shadowed by a real pad
+    // 3. Keep sticky last-active slot unless it is shadowed by a better real BT pad or was a transient XR slot
     let best = candidates[0];
     let bestScore = this.scoreCandidate(best);
     for (let i = 1; i < candidates.length; i += 1) {
@@ -1480,7 +1521,9 @@ export class InputManager {
       const last = candidates.find((c) => c.key === this.lastActiveDeviceKey);
       if (last) {
         const lastScore = this.scoreCandidate(last);
-        if (lastScore >= 0 || bestScore < 80) {
+        const shadowedByBt =
+          last.source === 'xr' && this.isUsableBtGamepad(best);
+        if (!shadowedByBt && (lastScore >= 0 || bestScore < 80)) {
           return last;
         }
       }
@@ -1489,6 +1532,72 @@ export class InputManager {
     // 4. Highest-scoring candidate
     this.lastActiveDeviceKey = best.key;
     return best;
+  }
+
+  private isUsableBtGamepad(c: GamepadCandidate): boolean {
+    if (c.source !== 'gamepad') return false;
+    const gp = c.gamepad;
+    if (!PHANTOM_HID_ID_RE.test(c.id)) {
+      return gp.axes.length >= 2 || gp.buttons.length >= 2;
+    }
+    // Even if a controller's HID name includes words like 'virtual' or 'keyboard',
+    // keep it if it exposes a full gamepad layout.
+    return (
+      gp.mapping === 'standard' ||
+      gp.buttons.length >= 12 ||
+      (gp.buttons.length >= 6 && gp.axes.length >= 4)
+    );
+  }
+
+  private buildCompactDebugLine(
+    collected: CollectedInputs,
+    active: GamepadCandidate | null,
+    navX: number,
+    navY: number,
+  ): string {
+    const srcPart = active
+      ? `${active.key}(${active.gamepad.mapping || 'raw'})[${collected.candidates.length}]`
+      : `none[${collected.candidates.length}/${collected.xrInputSources.length}xr]`;
+
+    const axisItems: string[] = [];
+    if (active) {
+      const axes = active.gamepad.axes;
+      for (let i = 0; i < axes.length && axisItems.length < 4; i += 1) {
+        const v = axes[i] ?? 0;
+        if (Math.abs(v) > 0.25) {
+          axisItems.push(`${i}:${v.toFixed(1)}`);
+        }
+      }
+      if (axisItems.length === 0 && axes.length > 0) {
+        const a0 = (axes[0] ?? 0).toFixed(1);
+        const a1 = (axes[1] ?? 0).toFixed(1);
+        axisItems.push(`${a0},${a1}`);
+      }
+    }
+    const axPart = axisItems.length > 0 ? axisItems.join(',') : '-';
+
+    const dpDirs = `${navY < 0 ? 'U' : ''}${navY > 0 ? 'D' : ''}${navX < 0 ? 'L' : ''}${navX > 0 ? 'R' : ''}` || '-';
+
+    const btns: string[] = [];
+    const inspectPads: GamepadCandidate[] = active ? [active] : [];
+    for (const c of collected.candidates) {
+      if (c !== active && this.isUsableBtGamepad(c)) inspectPads.push(c);
+    }
+    for (const c of inspectPads) {
+      const prefix = c === active ? '' : `${c.key}:`;
+      for (let i = 0; i < c.gamepad.buttons.length && btns.length < 5; i += 1) {
+        const b = c.gamepad.buttons[i];
+        if (b && (b.pressed || b.value > 0.5)) {
+          btns.push(`${prefix}${i}`);
+        }
+      }
+    }
+    const btnPart = btns.length > 0 ? btns.join(',') : '-';
+
+    const k = this.lastKeyEvent;
+    const keyPart = k ? `${k.key}/${k.keyCode}` : '-';
+
+    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}`;
   }
 
   private buildEmptyDiagnostics(): GamepadDiagnosticsSnapshot {

@@ -88,6 +88,7 @@ const placeConfirmBtn = getEl<HTMLButtonElement>('place-confirm-btn');
 const placeCancelBtn = getEl<HTMLButtonElement>('place-cancel-btn');
 
 const xrPauseBtn = getEl<HTMLButtonElement>('xr-pause-btn');
+const xrInputDebug = getEl<HTMLDivElement>('xr-input-debug');
 const xrPauseDock = getEl<HTMLDivElement>('xr-pause-dock');
 const xrPlaceBtn = getEl<HTMLButtonElement>('xr-place-btn');
 const xrScaleBtn = getEl<HTMLButtonElement>('xr-scale-btn');
@@ -432,6 +433,14 @@ function syncUI(snap: HudSnapshot): void {
     }
   } else {
     lastXrPauseSig = '';
+  }
+
+  const showXrDebug =
+    snap.xrActive && Boolean(snap.inputDebugLine) && (snap.pauseMenuOpen || snap.hudInputTelemetryEnabled);
+  xrInputDebug.hidden = !showXrDebug;
+  if (showXrDebug) {
+    xrInputDebug.classList.toggle('above-dock', showXrPauseDock);
+    xrInputDebug.textContent = snap.inputDebugLine;
   }
 
   // Desktop Survival Perk Draft Mirror Dock

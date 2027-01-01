@@ -115,6 +115,33 @@ export interface HudSnapshot {
   practiceLastTiming: ParryTimingKind | null;
   parryStreak: number;
   maxCombo: number;
+  inputDebugLine: string;
+}
+
+export interface XRVisibilityPauseInput {
+  visibilityState: XRVisibilityState;
+  arSeenVisible: boolean;
+  arEntryGraceTimer: number;
+  phase: MatchPhase;
+  pauseMenuOpen: boolean;
+  perkDraftActive: boolean;
+}
+
+export function shouldAutoPauseOnXRVisibility(input: XRVisibilityPauseInput): {
+  pause: boolean;
+  nextSeenVisible: boolean;
+} {
+  const nextSeenVisible = input.arSeenVisible || input.visibilityState === 'visible';
+  const isBlurred =
+    input.visibilityState === 'visible-blurred' || input.visibilityState === 'hidden';
+  const pause =
+    isBlurred &&
+    input.arSeenVisible &&
+    input.arEntryGraceTimer <= 0 &&
+    (input.phase === 'fighting' || input.phase === 'round_intro') &&
+    !input.pauseMenuOpen &&
+    !input.perkDraftActive;
+  return { pause, nextSeenVisible };
 }
 
 export interface GameEngineCallbacks {
@@ -236,6 +263,8 @@ export class GameEngine {
   private arSupported = false;
   private pendingXRRecenterFrames = 0;
   private hasDomOverlay = false;
+  private arEntryGraceTimer = 0;
+  private arSeenVisible = false;
 
   private lastTimestamp = 0;
   private uiNotifyTimer = 0;
@@ -901,6 +930,8 @@ export class GameEngine {
     this.xrSession = session;
     this.xrActive = true;
     this.hasDomOverlay = overlaySupported;
+    this.arEntryGraceTimer = 2.0;
+    this.arSeenVisible = session.visibilityState === 'visible';
     this.controls.enabled = false;
     this.pendingXRRecenterFrames = 6;
     document.body.classList.add('xr-active');
@@ -909,15 +940,19 @@ export class GameEngine {
       this.handleXRSessionEnd();
     });
     session.addEventListener('visibilitychange', () => {
-      if (session.visibilityState === 'visible-blurred' || session.visibilityState === 'hidden') {
-        if (
-          (this.phase === 'fighting' || this.phase === 'round_intro') &&
-          !this.pauseMenuOpen &&
-          !this.perkDraftActive
-        ) {
-          this.setPauseMenuOpen(true);
-          this.inputManager.consumeBuffers();
-        }
+      const check = shouldAutoPauseOnXRVisibility({
+        visibilityState: session.visibilityState,
+        arSeenVisible: this.arSeenVisible,
+        arEntryGraceTimer: this.arEntryGraceTimer,
+        phase: this.phase,
+        pauseMenuOpen: this.pauseMenuOpen,
+        perkDraftActive: this.perkDraftActive,
+      });
+      this.arSeenVisible = check.nextSeenVisible;
+      if (check.pause) {
+        this.setPauseMenuOpen(true);
+        this.inputManager.consumeBuffers();
+        this.inputManager.resetMenuEdges();
       } else if (session.visibilityState === 'visible' && this.pauseMenuOpen) {
         this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
         this.emitSnapshot();
@@ -942,12 +977,17 @@ export class GameEngine {
     void this.placement.onXRSessionStart(session);
     this.callbacks.onXRSessionChange?.(true, overlaySupported);
 
+    if (overlaySupported && domOverlayRoot) {
+      domOverlayRoot.focus?.({ preventScroll: true });
+    }
+
     if (this.phase === 'title') {
       this.startMatch();
     } else if (this.pauseMenuOpen) {
       this.setPauseMenuOpen(false);
     }
     this.inputManager.consumeBuffers();
+    this.inputManager.resetMenuEdges();
     this.emitSnapshot();
     return true;
   }
@@ -964,6 +1004,8 @@ export class GameEngine {
     this.xrActive = false;
     this.hasDomOverlay = false;
     this.pendingXRRecenterFrames = 0;
+    this.arEntryGraceTimer = 0;
+    this.arSeenVisible = false;
     document.body.classList.remove('xr-active');
 
     this.arena.setScale(1.0);
@@ -993,6 +1035,8 @@ export class GameEngine {
 
   public startMatch(): void {
     this.ensureAudioUnlocked();
+    this.inputManager.consumeBuffers();
+    this.inputManager.resetMenuEdges();
     this.hazards.length = 0;
     this.arenaOrbs = [];
     this.chargedPylons = [];
@@ -1263,6 +1307,10 @@ export class GameEngine {
       practiceLastTiming: this.dojoStats.lastTiming,
       parryStreak: this.dojoStats.parryStreak,
       maxCombo: this.dojoStats.maxCombo,
+      inputDebugLine:
+        this.xrActive && (this.pauseMenuOpen || this.hudInputTelemetryEnabled)
+          ? this.inputManager.getCompactDebugLine()
+          : '',
     };
   }
 
@@ -1432,6 +1480,13 @@ export class GameEngine {
 
     if (!this.xrActive) {
       this.controls.update();
+    } else {
+      if (this.arEntryGraceTimer > 0) {
+        this.arEntryGraceTimer = Math.max(0, this.arEntryGraceTimer - rawDt);
+      }
+      if (!this.arSeenVisible && this.xrSession?.visibilityState === 'visible') {
+        this.arSeenVisible = true;
+      }
     }
 
     if (this.xrActive && this.pendingXRRecenterFrames > 0) {

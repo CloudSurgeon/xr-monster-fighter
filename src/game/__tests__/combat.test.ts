@@ -39,6 +39,7 @@ import {
   createSculptedTorsoGeo,
 } from '../../entities/SculptedParts';
 import { HolographicMenu3D } from '../../ui/HolographicMenu3D';
+import { shouldAutoPauseOnXRVisibility } from '../GameEngine';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -1568,6 +1569,193 @@ describe('D-pad gameplay & AR arbitration', () => {
         (globalThis as { window?: unknown }).window = origWindow;
       }
     }
+  });
+
+  it('resetMenuEdges prevents held or queued Start/Escape from triggering pausePressed right after entering AR', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let btPad = makeTestPad({
+      index: 0,
+      id: 'Xbox Wireless Controller',
+      mapping: 'standard',
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === 9,
+        touched: i === 9,
+        value: i === 9 ? 1 : 0,
+      })),
+    });
+
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [btPad],
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    try {
+      // Frame 1: Start held on title screen
+      manager.poll(0.016, identity, identity, false, false);
+      // Enter AR / start match while Start is still held
+      manager.resetMenuEdges();
+      // Frame 2: Start released right after entering AR -> must NOT fire pausePressed
+      btPad = makeTestPad({
+        index: 0,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+      });
+      const afterRelease = manager.poll(0.016, identity, identity, false, false);
+      expect(afterRelease.pausePressed).toBe(false);
+      expect(afterRelease.startTapped).toBe(false);
+
+      // Next intentional press + release DOES fire pausePressed
+      btPad = makeTestPad({
+        index: 0,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        buttons: Array.from({ length: 16 }, (_, i) => ({
+          pressed: i === 9,
+          touched: i === 9,
+          value: i === 9 ? 1 : 0,
+        })),
+      });
+      manager.poll(0.016, identity, identity, false, false);
+      btPad = makeTestPad({
+        index: 0,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+      });
+      const nextTap = manager.poll(0.016, identity, identity, false, false);
+      expect(nextTap.pausePressed).toBe(true);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('merges D-pad from a Bluetooth controller whose ID contains virtual/keyboard when XR input is active and reports debug line', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const xrPad = makeTestPad({
+      index: 0,
+      id: '',
+      mapping: 'xr-standard',
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 6 }, () => ({ pressed: false, touched: false, value: 0 })),
+    });
+    const fakeXRSession = {
+      inputSources: [
+        {
+          handedness: 'right',
+          targetRayMode: 'tracked-pointer',
+          profiles: ['generic-trigger-squeeze-thumbstick'],
+          gamepad: xrPad,
+        },
+      ],
+    } as unknown as XRSession;
+
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    try {
+      // Frame 1: transient empty navigator.getGamepads() forces sticky xr:0
+      manager.poll(0.016, identity, identity, false, false, fakeXRSession);
+      expect(manager.getDiagnostics().activeSource).toBe('xr');
+
+      // Pin xr:0 explicitly to verify merging still reads BT D-pad even when XR source is pinned
+      manager.setPreferredDeviceKey('xr:0');
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'Virtual Keyboard Gamepad',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 14 }, (_, i) => ({
+            pressed: i === 13,
+            touched: i === 13,
+            value: i === 13 ? 1 : 0,
+          })),
+        }),
+      ];
+
+      const merged = manager.poll(0.016, identity, identity, false, false, fakeXRSession);
+      expect(merged.navDown).toBe(true);
+      expect(merged.fighterInput.moveZ).toBeGreaterThan(0.8);
+      expect(manager.getCompactDebugLine()).toContain('SRC:xr:0');
+      expect(manager.getCompactDebugLine()).toContain('DP:D');
+
+      // In Auto mode, sticky xr:0 switches back cleanly to the usable BT gamepad
+      manager.setPreferredDeviceKey(null);
+      manager.poll(0.016, identity, identity, false, false, fakeXRSession);
+      expect(manager.getDiagnostics().activeSource).toBe('gamepad');
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('guards AR visibilitychange auto-pause until visible was reached and entry grace timer elapsed', () => {
+    // Transient blur before session ever reached visible -> do NOT pause
+    expect(
+      shouldAutoPauseOnXRVisibility({
+        visibilityState: 'visible-blurred',
+        arSeenVisible: false,
+        arEntryGraceTimer: 0,
+        phase: 'round_intro',
+        pauseMenuOpen: false,
+        perkDraftActive: false,
+      }),
+    ).toEqual({ pause: false, nextSeenVisible: false });
+
+    // First visible transition records seenVisible = true
+    expect(
+      shouldAutoPauseOnXRVisibility({
+        visibilityState: 'visible',
+        arSeenVisible: false,
+        arEntryGraceTimer: 1.8,
+        phase: 'round_intro',
+        pauseMenuOpen: false,
+        perkDraftActive: false,
+      }),
+    ).toEqual({ pause: false, nextSeenVisible: true });
+
+    // Blur during startup grace window -> still do NOT pause
+    expect(
+      shouldAutoPauseOnXRVisibility({
+        visibilityState: 'visible-blurred',
+        arSeenVisible: true,
+        arEntryGraceTimer: 0.7,
+        phase: 'fighting',
+        pauseMenuOpen: false,
+        perkDraftActive: false,
+      }),
+    ).toEqual({ pause: false, nextSeenVisible: true });
+
+    // Real blur after visible + grace window expired -> DOES pause
+    expect(
+      shouldAutoPauseOnXRVisibility({
+        visibilityState: 'hidden',
+        arSeenVisible: true,
+        arEntryGraceTimer: 0,
+        phase: 'fighting',
+        pauseMenuOpen: false,
+        perkDraftActive: false,
+      }),
+    ).toEqual({ pause: true, nextSeenVisible: true });
   });
 });
 

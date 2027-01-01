@@ -1369,6 +1369,35 @@ button.dev-pill:hover {
   display: none;
 }
 
+.xr-input-debug {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(10, 38, 60, 0.86);
+  border: 1px solid rgba(0, 245, 255, 0.55);
+  color: #b8fbff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.xr-input-debug.above-dock {
+  bottom: 84px;
+}
+
+.xr-input-debug[hidden] {
+  display: none;
+}
+
 #toolbar-pause-btn.paused {
   background: rgba(0, 245, 255, 0.24);
   border-color: rgba(255, 228, 77, 0.82);
