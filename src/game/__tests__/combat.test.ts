@@ -52,6 +52,7 @@ import {
 } from '../../entities/SculptedParts';
 import { HolographicMenu3D } from '../../ui/HolographicMenu3D';
 import { shouldAutoPauseOnXRVisibility } from '../GameEngine';
+import { InputDebugger } from '../../debug/InputDebugger';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -2595,6 +2596,278 @@ describe('D-pad gameplay & AR arbitration', () => {
         delete (globalThis as { document?: unknown }).document;
       } else {
         (globalThis as { document?: unknown }).document = origDoc;
+      }
+    }
+  });
+
+  it('classifies XREAL Game Controller (Vendor: 3537) as trusted while keeping XREAL XREAL AURA suspect and exposes getDebugSnapshot', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+    const identity = new Quaternion();
+    const mgr = new InputManager();
+    const makeButtons = (count: number, pressedIndices: number[] = []) =>
+      Array.from({ length: count }, (_, i) => {
+        const pressed = pressedIndices.includes(i);
+        return { pressed, touched: pressed, value: pressed ? 1 : 0 };
+      });
+
+    const auraDrifting = () =>
+      makeTestPad({
+        index: 0,
+        id: 'XREAL XREAL AURA',
+        mapping: '',
+        axes: [0.45, -0.35, 0.3, -0.25],
+        buttons: makeButtons(16, [0]),
+        timestamp: 10,
+      });
+
+    const handSource = {
+      handedness: 'right',
+      targetRayMode: 'tracked-pointer',
+      profiles: ['generic-hand-select-grasp'],
+      hand: {},
+      gamepad: makeTestPad({ index: 0, id: '', mapping: 'xr-standard', axes: [0, 0, 0, 0], buttons: makeButtons(2) }),
+    } as unknown as XRInputSource;
+    const xrPad = {
+      handedness: 'none',
+      targetRayMode: 'gaze',
+      profiles: ['microsoft-xbox-controller'],
+      gamepad: makeTestPad({
+        index: 1,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        axes: [0, 0, 0, 0],
+        buttons: makeButtons(16),
+      }),
+    } as unknown as XRInputSource;
+    const fakeXR = { inputSources: [handSource, xrPad] } as unknown as XRSession;
+
+    try {
+      // Frame 1: Slot 0 drifting & stuck B0; Slot 1 real XREAL Game Controller idle
+      pads = [
+        auraDrifting(),
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0],
+          buttons: makeButtons(17),
+          timestamp: 100,
+        }),
+      ];
+      const f1 = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(f1.gamepadConnected).toBe(true);
+      expect(f1.fighterInput.lightPressed).toBe(false);
+      expect(f1.fighterInput.heavyPressed).toBe(false);
+      expect(f1.fighterInput.dashPressed).toBe(false);
+      expect(f1.fighterInput.blockHeld).toBe(false);
+      expect(f1.fighterInput.specialPressed).toBe(false);
+      expect(Math.hypot(f1.fighterInput.moveX, f1.fighterInput.moveZ)).toBeCloseTo(0, 3);
+
+      const snap = mgr.getDebugSnapshot(fakeXR);
+      const slot0 = snap.candidates.find((c) => c.key === 'gp:0');
+      const slot1 = snap.candidates.find((c) => c.key === 'gp:1');
+      expect(slot0).toBeDefined();
+      expect(slot1).toBeDefined();
+      expect(slot0?.isSuspect).toBe(true);
+      expect(slot0?.score ?? 0).toBeLessThan(0);
+      expect(slot1?.isSuspect).toBe(false);
+      expect(slot1?.score ?? 0).toBeGreaterThan(100);
+      expect(slot1?.score ?? 0).toBeGreaterThan(slot0?.score ?? 0);
+      expect(snap.activeKey).toBe('gp:1');
+      expect(snap.rawXrSources).toHaveLength(2);
+      expect(snap.rawXrSources[0]?.acceptedByFilter).toBe(false);
+      expect(snap.rawXrSources[1]?.acceptedByFilter).toBe(true);
+
+      // Frame 2: Left stick right (axes[0] = 0.9) and A button (B0) work immediately on Slot 1
+      pads = [
+        auraDrifting(),
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [0.9, 0, 0, 0, 0, 0],
+          buttons: makeButtons(17, [0]),
+          timestamp: 120,
+        }),
+      ];
+      const f2 = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(f2.fighterInput.moveX).toBeGreaterThan(0.7);
+      expect(f2.fighterInput.lightPressed).toBe(true);
+
+      // Frame 3: Hat D-pad Up (axes[5] = -1), D-pad Left (B14), and Right Stick (axes[2] = 0.8)
+      pads = [
+        auraDrifting(),
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [0, 0, 0.8, 0, 0, -1],
+          buttons: makeButtons(17, [14]),
+          timestamp: 140,
+        }),
+      ];
+      const f3 = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(f3.fighterInput.moveZ).toBeLessThan(-0.7);
+      expect(f3.fighterInput.moveX).toBeLessThan(-0.7);
+      const diag3 = mgr.getDiagnostics();
+      expect(diag3.decodedDpad.up).toBe(true);
+      expect(diag3.decodedDpad.left).toBe(true);
+      expect(diag3.rightStickRaw.x).toBeCloseTo(0.8, 2);
+    } finally {
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('InputDebugger records AR session lifecycle, timestamp liveness, key/poll deltas, and exports valid JSON and report', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [
+      makeTestPad({
+        index: 1,
+        id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+        mapping: '',
+        axes: [0, 0, 0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+        timestamp: 100,
+      }),
+    ];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const mgr = new InputManager();
+    const identity = new Quaternion();
+    let xrActive = false;
+    const dbg = new InputDebugger({
+      consoleEnabled: false,
+      getEngineState: () => ({
+        phase: 'fighting',
+        mode: 'duel',
+        xrActive,
+        hasDomOverlay: false,
+        pauseMenuOpen: false,
+        pauseMenuIndex: 0,
+        placementActive: false,
+        controllerTesterOpen: false,
+        xrVisibilityState: xrActive ? 'visible' : null,
+        cameraQuat: [0, 0, 0, 1],
+        arenaQuat: [0, 0, 0, 1],
+      }),
+      getInputSnapshot: () => mgr.getDebugSnapshot(null),
+    });
+
+    try {
+      const fakeSession = {
+        visibilityState: 'visible',
+        environmentBlendMode: 'additive',
+        interactionMode: 'world-space',
+        inputSources: [],
+      } as unknown as XRSession;
+
+      xrActive = true;
+      dbg.logXRSessionStart({
+        requestedFeatures: { requiredFeatures: ['local-floor'], optionalFeatures: ['hit-test', 'anchors'] },
+        useDomOverlay: false,
+        session: fakeSession,
+        overlaySupported: false,
+      });
+
+      const poll1 = mgr.poll(0.016, identity, identity, false, false, fakeSession);
+      dbg.onPollFrame(0.016, dbg.getSummaryData().engineState as ReturnType<typeof dbg['getSummaryData']>['engineState'] & {
+        phase: string; mode: string; xrActive: boolean; hasDomOverlay: boolean; pauseMenuOpen: boolean; pauseMenuIndex: number;
+        placementActive: boolean; controllerTesterOpen: boolean; xrVisibilityState: string | null;
+        cameraQuat: [number, number, number, number]; arenaQuat: [number, number, number, number];
+      }, poll1, fakeSession);
+
+      // Advance timestamp and deflect stick on gp:1
+      pads = [
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [0.95, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 17 }, (_, i) => ({
+            pressed: i === 0,
+            touched: i === 0,
+            value: i === 0 ? 1 : 0,
+          })),
+          timestamp: 250,
+        }),
+      ];
+      const poll2 = mgr.poll(0.016, identity, identity, false, false, fakeSession);
+      dbg.onPollFrame(0.016, {
+        phase: 'fighting',
+        mode: 'duel',
+        xrActive: true,
+        hasDomOverlay: false,
+        pauseMenuOpen: false,
+        pauseMenuIndex: 0,
+        placementActive: false,
+        controllerTesterOpen: false,
+        xrVisibilityState: 'visible',
+        cameraQuat: [0, 0, 0, 1],
+        arenaQuat: [0, 0, 0, 1],
+      }, poll2, fakeSession);
+
+      dbg.logKeyEvent({
+        type: 'keydown',
+        key: 'Unidentified',
+        code: 'ButtonA',
+        keyCode: 96,
+        repeat: false,
+        isTrusted: true,
+        normalizedCode: 'ButtonA',
+        androidAction: 'light',
+      });
+      dbg.logXRSessionEnd();
+      xrActive = false;
+
+      const parsed = JSON.parse(dbg.dumpJson()) as {
+        environment: Record<string, unknown>;
+        engineState: Record<string, unknown>;
+        inputSnapshot: Record<string, unknown>;
+        arStats: { keyEvents: number; timestampsAdvanced: Record<string, boolean> };
+        events: Array<{ category: string }>;
+      };
+      const categories = parsed.events.map((e) => e.category);
+      expect(categories).toContain('xr:session_start');
+      expect(categories).toContain('xr:gp_timestamp_live');
+      expect(categories).toContain('poll:delta');
+      expect(categories).toContain('key:keydown');
+      expect(categories).toContain('xr:session_end');
+      expect(parsed.arStats.timestampsAdvanced['1']).toBe(true);
+      expect(parsed.arStats.keyEvents).toBe(1);
+      expect(parsed.environment).toBeDefined();
+      expect(parsed.engineState).toBeDefined();
+      expect(parsed.inputSnapshot).toBeDefined();
+
+      const report = dbg.buildReport();
+      expect(report).toContain('AURA Arena DevTools Report');
+      expect(report).toContain('arTsLive=true');
+      expect(report).toContain('gp:1');
+
+      const summary = dbg.printSummary() as { eventCount: number };
+      expect(summary.eventCount).toBeGreaterThanOrEqual(5);
+
+      dbg.clear();
+      expect(JSON.parse(dbg.dumpJson()).events).toHaveLength(0);
+    } finally {
+      dbg.dispose();
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
       }
     }
   });

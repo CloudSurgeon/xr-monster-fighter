@@ -37,10 +37,73 @@ interface CollectedInputs {
   rawSlotCount: number;
 }
 
+export interface InputCandidateDebugInfo {
+  key: string;
+  source: 'gamepad' | 'xr';
+  index: number;
+  id: string;
+  mapping: string;
+  connected: boolean;
+  timestamp: number;
+  axes: number[];
+  pressedButtons: number[];
+  nonZeroButtons: Array<{ index: number; value: number }>;
+  score: number;
+  isSuspect: boolean;
+  restAxes: number[];
+  verifiedRestButtonsCount: number;
+  active: boolean;
+}
+
+export interface InputRawXrSourceDebugInfo {
+  index: number;
+  handedness: string;
+  targetRayMode: string;
+  profiles: string[];
+  hasHand: boolean;
+  hasGamepad: boolean;
+  acceptedByFilter: boolean;
+  mapping: string;
+  id: string;
+  timestamp: number;
+  axes: number[];
+  pressedButtons: number[];
+}
+
+export interface InputKeyEventDebugInfo {
+  type: 'keydown' | 'keyup';
+  key: string;
+  code: string;
+  keyCode: number;
+  repeat: boolean;
+  isTrusted: boolean;
+  normalizedCode: string;
+  androidAction: string | null;
+}
+
+export interface InputDebugSnapshot {
+  rawSlotCount: number;
+  candidates: InputCandidateDebugInfo[];
+  rawXrSources: InputRawXrSourceDebugInfo[];
+  activeKey: string | null;
+  activeSource: 'none' | 'gamepad' | 'xr';
+  pinnedDeviceKey: string | null;
+  decodedDpad: { up: boolean; down: boolean; left: boolean; right: boolean };
+  leftStickRaw: DeadzoneVec2;
+  leftStickOut: DeadzoneVec2;
+  compactDebugLine: string;
+}
+
+export interface InputDebugObserver {
+  onKeyEvent?: (ev: InputKeyEventDebugInfo) => void;
+  onGamepadEvent?: (type: 'gamepadconnected' | 'gamepaddisconnected', gp: Gamepad) => void;
+  onWindowBlur?: () => void;
+}
+
 type AndroidGamepadKeyAction = 'light' | 'dash' | 'heavy' | 'special' | 'block' | 'start' | 'recenter';
 
 const KNOWN_GAMEPAD_ID_RE =
-  /xbox|dualsense|dualshock|playstation|wireless controller|8bitdo|pro controller|gamepad|joystick|backbone|razer|kishi|gamesir|stadia|luna|nintendo|switch|joy-con|ipega|mocute|steelseries|logitech/i;
+  /xbox|dualsense|dualshock|playstation|wireless controller|game\s*controller|vendor:\s*3537|8bitdo|pro controller|gamepad|joystick|backbone|razer|kishi|gamesir|stadia|luna|nintendo|switch|joy-con|ipega|mocute|steelseries|logitech/i;
 
 const STRICT_SENSOR_ID_RE =
   /\b(gpio|gpio-keys|accelerometer|gyro|gyroscope|magnetometer|imu|compass|hid-sensor|light\s*sensor|proximity|ambient|power\s*button|volume\s*key)\b/i;
@@ -369,6 +432,7 @@ export class InputManager {
   };
 
   private lastDiagnostics: GamepadDiagnosticsSnapshot = this.buildEmptyDiagnostics();
+  private debugObserver: InputDebugObserver | null = null;
 
   private readonly camForward = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
@@ -385,7 +449,10 @@ export class InputManager {
   constructor() {
     this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
-    this.onBlurBound = () => this.clearKeyboardState();
+    this.onBlurBound = () => {
+      this.clearKeyboardState();
+      this.debugObserver?.onWindowBlur?.();
+    };
     this.onGamepadConnectedBound = (e: GamepadEvent) => {
       if (!e.gamepad) return;
       this.connectedEventCount += 1;
@@ -393,6 +460,7 @@ export class InputManager {
       if (this.preferredDeviceKey === null) {
         this.lastActiveDeviceKey = `gp:${e.gamepad.index}`;
       }
+      this.debugObserver?.onGamepadEvent?.('gamepadconnected', e.gamepad);
     };
     this.onGamepadDisconnectedBound = (e: GamepadEvent) => {
       if (!e.gamepad) return;
@@ -407,6 +475,7 @@ export class InputManager {
       if (this.lastActiveDeviceKey === key) {
         this.lastActiveDeviceKey = null;
       }
+      this.debugObserver?.onGamepadEvent?.('gamepaddisconnected', e.gamepad);
     };
 
     if (typeof window !== 'undefined') {
@@ -416,6 +485,10 @@ export class InputManager {
       window.addEventListener('gamepadconnected', this.onGamepadConnectedBound);
       window.addEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
     }
+  }
+
+  public setDebugObserver(observer: InputDebugObserver | null): void {
+    this.debugObserver = observer;
   }
 
   public dispose(): void {
@@ -501,6 +574,84 @@ export class InputManager {
 
   public getDiagnostics(): GamepadDiagnosticsSnapshot {
     return this.lastDiagnostics;
+  }
+
+  public getDebugSnapshot(
+    xrSession: XRSession | null = this.currentXRSession,
+  ): InputDebugSnapshot {
+    const collected = this.collectInputs(xrSession);
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    const candidates: InputCandidateDebugInfo[] = collected.candidates.map((c) => {
+      const gp = c.gamepad;
+      const pressedButtons: number[] = [];
+      const nonZeroButtons: Array<{ index: number; value: number }> = [];
+      for (let i = 0; i < gp.buttons.length; i += 1) {
+        const b = gp.buttons[i];
+        if (!b) continue;
+        if (b.pressed) pressedButtons.push(i);
+        if (b.value > 0.05) nonZeroButtons.push({ index: i, value: round2(b.value) });
+      }
+      return {
+        key: c.key,
+        source: c.source,
+        index: c.index,
+        id: c.id,
+        mapping: gp.mapping || 'non-standard',
+        connected: gp.connected !== false,
+        timestamp: gp.timestamp || 0,
+        axes: Array.from(gp.axes, round2),
+        pressedButtons,
+        nonZeroButtons,
+        score: this.scoreCandidate(c),
+        isSuspect: this.isSuspectComposite(c),
+        restAxes: (this.restAxesByKey.get(c.key) ?? []).map(round2),
+        verifiedRestButtonsCount: this.verifiedRestButtonsByKey.get(c.key)?.size ?? 0,
+        active: this.lastDiagnostics.activeKey === c.key,
+      };
+    });
+
+    const rawXrSources: InputRawXrSourceDebugInfo[] = [];
+    if (xrSession && xrSession.inputSources) {
+      for (let i = 0; i < xrSession.inputSources.length; i += 1) {
+        const src = xrSession.inputSources[i];
+        if (!src) continue;
+        const gp = src.gamepad;
+        const pressedButtons: number[] = [];
+        if (gp) {
+          for (let b = 0; b < gp.buttons.length; b += 1) {
+            if (gp.buttons[b]?.pressed) pressedButtons.push(b);
+          }
+        }
+        rawXrSources.push({
+          index: i,
+          handedness: src.handedness || 'none',
+          targetRayMode: src.targetRayMode || 'unknown',
+          profiles: src.profiles ? Array.from(src.profiles) : [],
+          hasHand: 'hand' in src && Boolean((src as { hand?: unknown }).hand),
+          hasGamepad: Boolean(gp),
+          acceptedByFilter: isPhysicalXRController(src),
+          mapping: gp ? gp.mapping || 'non-standard' : 'none',
+          id: gp ? gp.id || '' : '',
+          timestamp: gp ? gp.timestamp || 0 : 0,
+          axes: gp ? Array.from(gp.axes, round2) : [],
+          pressedButtons,
+        });
+      }
+    }
+
+    return {
+      rawSlotCount: collected.rawSlotCount,
+      candidates,
+      rawXrSources,
+      activeKey: this.lastDiagnostics.activeKey,
+      activeSource: this.lastDiagnostics.activeSource,
+      pinnedDeviceKey: this.preferredDeviceKey,
+      decodedDpad: { ...this.lastDiagnostics.decodedDpad },
+      leftStickRaw: { ...this.lastDiagnostics.leftStickRaw },
+      leftStickOut: { ...this.lastDiagnostics.leftStickOut },
+      compactDebugLine: this.lastDebugLine,
+    };
   }
 
   public getHudInputTelemetry(enabled: boolean): HudInputTelemetry {
@@ -2516,6 +2667,16 @@ export class InputManager {
     }
 
     const androidAction = this.resolveAndroidGamepadKeyAction(e);
+    this.debugObserver?.onKeyEvent?.({
+      type: 'keydown',
+      key: key || '(empty)',
+      code: rawCode || '(empty)',
+      keyCode: e.keyCode || 0,
+      repeat: Boolean(e.repeat),
+      isTrusted: Boolean(e.isTrusted),
+      normalizedCode: code,
+      androidAction,
+    });
     if (androidAction) {
       this.androidActionPulseTimers[androidAction] = 0.14;
       if (androidAction === 'block') {
@@ -2648,7 +2809,18 @@ export class InputManager {
 
   private handleKeyUp(e: KeyboardEvent): void {
     const code = this.normalizeKeyCode(e);
-    if (this.resolveAndroidGamepadKeyAction(e) === 'block') {
+    const androidAction = this.resolveAndroidGamepadKeyAction(e);
+    this.debugObserver?.onKeyEvent?.({
+      type: 'keyup',
+      key: e.key || '(empty)',
+      code: e.code || '(empty)',
+      keyCode: e.keyCode || 0,
+      repeat: Boolean(e.repeat),
+      isTrusted: Boolean(e.isTrusted),
+      normalizedCode: code,
+      androidAction,
+    });
+    if (androidAction === 'block') {
       this.androidBlockHeld = false;
     }
     if (code) {

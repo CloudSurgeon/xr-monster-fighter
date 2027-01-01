@@ -8,8 +8,10 @@ import { VfxSystem } from '../scene/VfxSystem';
 import { MonsterRig } from '../entities/MonsterMesh';
 import { SpatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { AdaptiveMusicEngine } from '../audio/AdaptiveMusicEngine';
-import { InputManager } from '../input/InputManager';
+import { InputManager, isPhysicalXRController } from '../input/InputManager';
 import type { InputPollResult } from '../input/InputManager';
+import { InputDebugger } from '../debug/InputDebugger';
+import type { AuraEngineDebugState } from '../debug/InputDebugger';
 import { FloatingHud } from '../ui/FloatingHud';
 import { HolographicMenu3D } from '../ui/HolographicMenu3D';
 import type { PauseMenu3DItem } from '../ui/HolographicMenu3D';
@@ -186,6 +188,7 @@ export class GameEngine {
   private readonly audio: SpatialAudioEngine;
   private readonly music = new AdaptiveMusicEngine();
   private readonly inputManager = new InputManager();
+  public readonly inputDebugger: InputDebugger;
 
   private playerMonsterKey: MonsterKey = 'volt-lynx';
   private aiMonsterKey: MonsterKey = 'magma-rex';
@@ -381,12 +384,53 @@ export class GameEngine {
       this.getHudContext(),
     );
 
+    this.inputDebugger = new InputDebugger({
+      getEngineState: () => this.getDebugEngineState(),
+      getInputSnapshot: () => this.inputManager.getDebugSnapshot(this.xrSession),
+    });
+    this.inputManager.setDebugObserver({
+      onKeyEvent: (ev) => this.inputDebugger.logKeyEvent(ev),
+      onGamepadEvent: (type, gp) => this.inputDebugger.logGamepadConnection(type, gp),
+      onWindowBlur: () =>
+        this.inputDebugger.recordEvent('input:blur', 'InputManager cleared keyboard state'),
+    });
+    this.inputDebugger.attachGlobal();
+
     this.onResizeBound = () => this.handleResize();
     window.addEventListener('resize', this.onResizeBound);
 
     this.renderer.setAnimationLoop((timestamp, xrFrame) => {
       this.tick(timestamp, xrFrame);
     });
+  }
+
+  private getDebugEngineState(): AuraEngineDebugState {
+    const activeCam = this.getActiveCamera();
+    activeCam.getWorldQuaternion(this.tmpCamQuat);
+    this.arena.group.getWorldQuaternion(this.tmpArenaQuat);
+    return {
+      phase: this.phase,
+      mode: this.mode,
+      xrActive: this.xrActive,
+      hasDomOverlay: this.hasDomOverlay,
+      pauseMenuOpen: this.pauseMenuOpen,
+      pauseMenuIndex: this.pauseMenuIndex,
+      placementActive: this.placement.isActive(),
+      controllerTesterOpen: this.controllerTesterOpen,
+      xrVisibilityState: this.xrSession?.visibilityState ?? null,
+      cameraQuat: [
+        Math.round(this.tmpCamQuat.x * 1000) / 1000,
+        Math.round(this.tmpCamQuat.y * 1000) / 1000,
+        Math.round(this.tmpCamQuat.z * 1000) / 1000,
+        Math.round(this.tmpCamQuat.w * 1000) / 1000,
+      ],
+      arenaQuat: [
+        Math.round(this.tmpArenaQuat.x * 1000) / 1000,
+        Math.round(this.tmpArenaQuat.y * 1000) / 1000,
+        Math.round(this.tmpArenaQuat.z * 1000) / 1000,
+        Math.round(this.tmpArenaQuat.w * 1000) / 1000,
+      ],
+    };
   }
 
   private getFloorTextureForTheme(key: ArenaThemeKey): THREE.Texture | null {
@@ -425,6 +469,8 @@ export class GameEngine {
     window.removeEventListener('resize', this.onResizeBound);
     this.unsubscribeAssets?.();
     this.unsubscribeAssets = null;
+    this.inputManager.setDebugObserver(null);
+    this.inputDebugger.dispose();
     this.assets.dispose();
     this.inputManager.dispose();
     this.music.dispose();
@@ -931,14 +977,32 @@ export class GameEngine {
       return true;
     }
 
+    this.inputDebugger.recordEvent(
+      'xr:enter_attempt',
+      `requesting immersive-ar (useDomOverlay=${useDomOverlay})`,
+      {
+        useDomOverlay,
+        hasDomOverlayRoot: Boolean(domOverlayRoot),
+        inputSnapshot: this.inputManager.getDebugSnapshot(null),
+      },
+      false,
+    );
+
     let session: XRSession | null = null;
     let overlaySupported = false;
+    let requestedFeatures: { requiredFeatures: string[]; optionalFeatures?: string[] } = {
+      requiredFeatures: ['local-floor'],
+    };
 
     const tryRequest = async (withOverlay: boolean): Promise<XRSession | null> => {
       try {
+        const optionalFeatures = withOverlay
+          ? ['hit-test', 'anchors', 'dom-overlay']
+          : ['hit-test', 'anchors'];
+        requestedFeatures = { requiredFeatures: ['local-floor'], optionalFeatures };
         const init: XRSessionInit = {
           requiredFeatures: ['local-floor'],
-          optionalFeatures: withOverlay ? ['hit-test', 'anchors', 'dom-overlay'] : ['hit-test', 'anchors'],
+          optionalFeatures,
           ...(withOverlay && domOverlayRoot ? { domOverlay: { root: domOverlayRoot } } : {}),
         };
         return await navigator.xr!.requestSession('immersive-ar', init);
@@ -947,22 +1011,31 @@ export class GameEngine {
       }
     };
 
-    if (useDomOverlay && domOverlayRoot) {
-      session = await tryRequest(true);
-      if (session) {
-        overlaySupported = Boolean(
-          (session as { domOverlayState?: { type?: string } | null }).domOverlayState,
-        );
+    try {
+      if (useDomOverlay && domOverlayRoot) {
+        session = await tryRequest(true);
+        if (session) {
+          overlaySupported = Boolean(
+            (session as { domOverlayState?: { type?: string } | null }).domOverlayState,
+          );
+        }
       }
-    }
-    if (!session) {
-      session = await tryRequest(false);
-    }
-    if (!session) {
-      // Bare minimum fallback if browser rejects optional hit-test/anchors
-      session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor'],
+      if (!session) {
+        session = await tryRequest(false);
+      }
+      if (!session) {
+        // Bare minimum fallback if browser rejects optional hit-test/anchors
+        requestedFeatures = { requiredFeatures: ['local-floor'] };
+        session = await navigator.xr.requestSession('immersive-ar', {
+          requiredFeatures: ['local-floor'],
+        });
+      }
+    } catch (err) {
+      this.inputDebugger.logXRSessionEvent('enterAR_error', {
+        message: err instanceof Error ? err.message : String(err),
+        requestedFeatures,
       });
+      throw err;
     }
 
     this.xrSession = session;
@@ -974,6 +1047,17 @@ export class GameEngine {
     this.controls.enabled = false;
     this.pendingXRRecenterFrames = 6;
     document.body.classList.add('xr-active');
+
+    const describeXrSource = (src: XRInputSource) => ({
+      handedness: src.handedness || 'none',
+      targetRayMode: src.targetRayMode || 'unknown',
+      profiles: src.profiles ? Array.from(src.profiles) : [],
+      hasHand: 'hand' in src && Boolean((src as { hand?: unknown }).hand),
+      hasGamepad: Boolean(src.gamepad),
+      axesCount: src.gamepad ? src.gamepad.axes.length : 0,
+      buttonsCount: src.gamepad ? src.gamepad.buttons.length : 0,
+      acceptedByFilter: isPhysicalXRController(src),
+    });
 
     session.addEventListener('end', () => {
       this.handleXRSessionEnd();
@@ -988,6 +1072,12 @@ export class GameEngine {
         perkDraftActive: this.perkDraftActive,
       });
       this.arSeenVisible = check.nextSeenVisible;
+      this.inputDebugger.logXRSessionEvent('visibilitychange', {
+        visibilityState: session.visibilityState,
+        pause: check.pause,
+        arSeenVisible: this.arSeenVisible,
+        arEntryGraceTimer: Math.round(this.arEntryGraceTimer * 100) / 100,
+      });
       if (check.pause) {
         this.setPauseMenuOpen(true);
         this.inputManager.consumeBuffers();
@@ -997,10 +1087,26 @@ export class GameEngine {
         this.emitSnapshot();
       }
     });
-    session.addEventListener('inputsourceschange', () => {
+    session.addEventListener('inputsourceschange', (ev) => {
+      const changeEv = ev as XRInputSourcesChangeEvent;
+      this.inputDebugger.logXRSessionEvent('inputsourceschange', {
+        added: changeEv.added ? Array.from(changeEv.added, describeXrSource) : [],
+        removed: changeEv.removed ? Array.from(changeEv.removed, describeXrSource) : [],
+        totalSources: session.inputSources ? session.inputSources.length : 0,
+      });
       this.inputManager.rescanGamepads(this.xrSession);
       this.emitSnapshot();
     });
+
+    for (const kind of ['selectstart', 'selectend', 'squeezestart', 'squeezeend'] as const) {
+      session.addEventListener(kind, (ev) => {
+        const inputEv = ev as XRInputSourceEvent;
+        this.inputDebugger.logXRSessionEvent(
+          kind,
+          inputEv.inputSource ? describeXrSource(inputEv.inputSource) : null,
+        );
+      });
+    }
 
     await this.renderer.xr.setSession(session);
     this.controllerTesterOpen = false;
@@ -1019,6 +1125,12 @@ export class GameEngine {
     this.focusGameplayCanvas();
     this.inputManager.consumeBuffers();
     this.inputManager.resetMenuEdges();
+    this.inputDebugger.logXRSessionStart({
+      requestedFeatures,
+      useDomOverlay,
+      session,
+      overlaySupported,
+    });
     this.emitSnapshot();
     return true;
   }
@@ -1030,6 +1142,7 @@ export class GameEngine {
   }
 
   private handleXRSessionEnd(): void {
+    this.inputDebugger.logXRSessionEnd();
     this.placement.onXRSessionEnd();
     this.xrSession = null;
     this.xrActive = false;
@@ -1547,6 +1660,12 @@ export class GameEngine {
       this.controllerTesterOpen,
       this.xrSession,
       this.mode === 'versus',
+    );
+    this.inputDebugger.onPollFrame(
+      rawDt,
+      this.getDebugEngineState(),
+      pollResult,
+      this.xrSession,
     );
     this.p2GamepadConnected = pollResult.player2GamepadConnected;
     this.p2GamepadLabel = pollResult.player2GamepadLabel;
