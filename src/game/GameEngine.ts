@@ -10,6 +10,7 @@ import { SpatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { AdaptiveMusicEngine } from '../audio/AdaptiveMusicEngine';
 import { InputManager, isPhysicalXRController } from '../input/InputManager';
 import type { InputPollResult } from '../input/InputManager';
+import type { WebHidStatus } from '../input/WebHidGamepad';
 import { InputDebugger } from '../debug/InputDebugger';
 import type { AuraEngineDebugState } from '../debug/InputDebugger';
 import { FloatingHud } from '../ui/FloatingHud';
@@ -92,6 +93,10 @@ export interface HudSnapshot {
   musicMuted: boolean;
   gamepadConnected: boolean;
   gamepadLabel: string;
+  webHidSupported: boolean;
+  webHidConnected: boolean;
+  webHidLabel: string;
+  webHidReportCount: number;
   p2GamepadConnected: boolean;
   p2GamepadLabel: string;
   controllerTesterOpen: boolean;
@@ -393,6 +398,8 @@ export class GameEngine {
       onGamepadEvent: (type, gp) => this.inputDebugger.logGamepadConnection(type, gp),
       onWindowBlur: () =>
         this.inputDebugger.recordEvent('input:blur', 'InputManager cleared keyboard state'),
+      onHidEvent: (event, detail) =>
+        this.inputDebugger.recordEvent(event, event, detail),
     });
     this.inputDebugger.attachGlobal();
 
@@ -1402,8 +1409,17 @@ export class GameEngine {
     return next;
   }
 
+  public async requestWebHidController(): Promise<WebHidStatus> {
+    this.ensureAudioUnlocked();
+    const status = await this.inputManager.requestWebHidDevice();
+    this.inputDebugger.recordEvent('hid:user_request', `connected=${status.connected} device="${status.deviceName}"`, status);
+    this.emitSnapshot();
+    return status;
+  }
+
   public getSnapshot(): HudSnapshot {
     const gp = this.inputManager.getGamepadStatus();
+    const hid = this.inputManager.getWebHidStatus();
     const pStatus = this.placement.getStatus();
     return {
       phase: this.phase,
@@ -1430,6 +1446,10 @@ export class GameEngine {
       musicMuted: this.music.isMuted(),
       gamepadConnected: gp.connected,
       gamepadLabel: gp.label,
+      webHidSupported: hid.supported,
+      webHidConnected: hid.connected,
+      webHidLabel: hid.deviceName,
+      webHidReportCount: hid.reportCount,
       p2GamepadConnected: this.p2GamepadConnected,
       p2GamepadLabel: this.p2GamepadLabel,
       controllerTesterOpen: this.controllerTesterOpen,

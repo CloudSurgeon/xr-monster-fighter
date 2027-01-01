@@ -53,6 +53,16 @@ import {
 import { HolographicMenu3D } from '../../ui/HolographicMenu3D';
 import { shouldAutoPauseOnXRVisibility } from '../GameEngine';
 import { InputDebugger } from '../../debug/InputDebugger';
+import {
+  compileHidReportLayouts,
+  decodeHidHatSwitch,
+  parseHidInputReport,
+} from '../../input/WebHidGamepad';
+import type {
+  WebHidCollectionInfo,
+  WebHidDevice,
+  WebHidInputReportEvent,
+} from '../../input/WebHidGamepad';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -2868,6 +2878,251 @@ describe('D-pad gameplay & AR arbitration', () => {
         Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
       } else {
         delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('compiles and parses WebHID gamepad descriptors including unsigned sticks, 8-way hats, and 16 buttons', () => {
+    const collections: WebHidCollectionInfo[] = [
+      {
+        usagePage: 0x01,
+        usage: 0x05,
+        inputReports: [
+          {
+            reportId: 1,
+            items: [
+              {
+                usages: [0x010030, 0x010031, 0x010032, 0x010035],
+                reportSize: 8,
+                reportCount: 4,
+                logicalMinimum: 0,
+                logicalMaximum: 255,
+              },
+              {
+                usages: [0x010039],
+                reportSize: 4,
+                reportCount: 1,
+                logicalMinimum: 0,
+                logicalMaximum: 7,
+              },
+              {
+                isConstant: true,
+                reportSize: 4,
+                reportCount: 1,
+              },
+              {
+                isRange: true,
+                usageMinimum: 0x090001,
+                usageMaximum: 0x090010,
+                reportSize: 1,
+                reportCount: 16,
+                logicalMinimum: 0,
+                logicalMaximum: 1,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const layouts = compileHidReportLayouts(collections);
+    const layout = layouts.get(1);
+    expect(layout).toBeDefined();
+
+    // Center sticks, neutral hat (8), no buttons
+    const center = parseHidInputReport(layout!, new DataView(new Uint8Array([128, 128, 128, 128, 0x08, 0, 0]).buffer));
+    expect(Math.abs(center.axes.x ?? 1)).toBeLessThan(0.02);
+    expect(Math.abs(center.axes.y ?? 1)).toBeLessThan(0.02);
+    expect(center.hat).toEqual({ up: false, down: false, left: false, right: false });
+    expect(center.buttons.some(Boolean)).toBe(false);
+
+    // Full right (255, 128), right stick up (128, 0), hat NE (1), buttons B0 + B9
+    const active = parseHidInputReport(
+      layout!,
+      new DataView(new Uint8Array([255, 128, 128, 0, 0x01, 0x01, 0x02]).buffer),
+    );
+    expect(active.axes.x).toBeCloseTo(1, 3);
+    expect(active.axes.y).toBeLessThan(0.02);
+    expect(active.axes.rz).toBeCloseTo(-1, 3);
+    expect(active.hat).toEqual({ up: true, right: true, down: false, left: false });
+    expect(active.buttons[0]).toBe(true);
+    expect(active.buttons[9]).toBe(true);
+    expect(active.buttons[1]).toBe(false);
+
+    // Full up (128, 0) & neutral hat (15)
+    const upNeutral = parseHidInputReport(
+      layout!,
+      new DataView(new Uint8Array([128, 0, 128, 128, 0x0f, 0, 0]).buffer),
+    );
+    expect(upNeutral.axes.y).toBeCloseTo(-1, 3);
+    expect(upNeutral.hat).toEqual({ up: false, down: false, left: false, right: false });
+
+    // All 8 directions for 0..7 hat switch
+    const expectedDirs = [
+      { up: true, right: false, down: false, left: false },
+      { up: true, right: true, down: false, left: false },
+      { up: false, right: true, down: false, left: false },
+      { up: false, right: true, down: true, left: false },
+      { up: false, right: false, down: true, left: false },
+      { up: false, right: false, down: true, left: true },
+      { up: false, right: false, down: false, left: true },
+      { up: true, right: false, down: false, left: true },
+    ];
+    for (let dir = 0; dir < 8; dir += 1) {
+      expect(decodeHidHatSwitch(dir, 0, 7)).toEqual(expectedDirs[dir]);
+      // 1..8 hat variant
+      expect(decodeHidHatSwitch(dir + 1, 1, 8)).toEqual(expectedDirs[dir]);
+    }
+    expect(decodeHidHatSwitch(0, 1, 8)).toEqual({ up: false, down: false, left: false, right: false });
+    expect(decodeHidHatSwitch(8, 0, 7)).toEqual({ up: false, down: false, left: false, right: false });
+    expect(decodeHidHatSwitch(15, 0, 7)).toEqual({ up: false, down: false, left: false, right: false });
+  });
+
+  it('merges live WebHID stick and hat D-pad into frozen AR gp:1 using dominant-vector selection without double-scaling or phantom button merges', async () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const origNavHid = Object.getOwnPropertyDescriptor(globalThis.navigator, 'hid');
+
+    const reportListeners = new Set<(ev: WebHidInputReportEvent) => void>();
+    const fakeDevice: WebHidDevice = {
+      opened: false,
+      vendorId: 0x3537,
+      productId: 0x0932,
+      productName: 'XREAL Game Controller',
+      collections: [
+        {
+          usagePage: 0x01,
+          usage: 0x05,
+          inputReports: [
+            {
+              reportId: 1,
+              items: [
+                {
+                  usages: [0x010030, 0x010031, 0x010032, 0x010035],
+                  reportSize: 8,
+                  reportCount: 4,
+                  logicalMinimum: 0,
+                  logicalMaximum: 255,
+                },
+                { usages: [0x010039], reportSize: 4, reportCount: 1, logicalMinimum: 0, logicalMaximum: 7 },
+                { isConstant: true, reportSize: 4, reportCount: 1 },
+                {
+                  isRange: true,
+                  usageMinimum: 0x090001,
+                  usageMaximum: 0x090010,
+                  reportSize: 1,
+                  reportCount: 16,
+                  logicalMinimum: 0,
+                  logicalMaximum: 1,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      open: async () => {
+        fakeDevice.opened = true;
+      },
+      close: async () => {
+        fakeDevice.opened = false;
+      },
+      addEventListener: (_type, cb) => {
+        reportListeners.add(cb);
+      },
+      removeEventListener: (_type, cb) => {
+        reportListeners.delete(cb);
+      },
+    };
+
+    const emitHid = (bytes: number[]) => {
+      const ev: WebHidInputReportEvent = {
+        device: fakeDevice,
+        reportId: 1,
+        data: new DataView(new Uint8Array(bytes).buffer),
+      };
+      for (const cb of reportListeners) cb(ev);
+    };
+
+    Object.defineProperty(globalThis.navigator, 'hid', {
+      configurable: true,
+      value: {
+        getDevices: async () => [fakeDevice],
+        requestDevice: async () => [fakeDevice],
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      },
+    });
+
+    let pads: Array<Gamepad | null> = [
+      makeTestPad({
+        index: 1,
+        id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+        mapping: '',
+        axes: [0, 0, 0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, (_, i) => ({
+          pressed: i === 0,
+          touched: i === 0,
+          value: i === 0 ? 1 : 0,
+        })),
+        timestamp: 200,
+      }),
+    ];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const mgr = new InputManager();
+    const identity = new Quaternion();
+    try {
+      const reconnected = await mgr.reconnectWebHid();
+      expect(reconnected).toBe(1);
+
+      // AR scenario: gp:1 axes frozen at 0, A (B0) pressed; WebHID reports Left Stick Right, Hat Up, and raw HID bit 3 (should NOT trigger Heavy!)
+      emitHid([255, 128, 128, 128, 0x00, 0x08, 0x00]);
+      const arRes = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(arRes.fighterInput.moveX).toBeGreaterThan(0.65);
+      expect(arRes.fighterInput.moveZ).toBeLessThan(-0.65);
+      expect(arRes.navRight).toBe(true);
+      expect(arRes.navUp).toBe(true);
+      expect(arRes.fighterInput.lightPressed).toBe(true);
+      expect(arRes.fighterInput.heavyPressed).toBe(false);
+      expect(mgr.getCompactDebugLine()).toContain('HID:');
+
+      const snap = mgr.getDebugSnapshot(null);
+      expect(snap.webHid.connected).toBe(true);
+      expect(snap.webHid.reportCount).toBe(1);
+      expect(snap.webHid.devices[0]?.axisKeys).toEqual(['x', 'y', 'z', 'rz']);
+      expect(snap.webHid.devices[0]?.hasHat).toBe(true);
+
+      // 2D scenario: both gp:1 and WebHID report ~0.35 on Left Stick X — dominant-vector must NOT double to ~0.70
+      const partialRaw = 0.35;
+      const expectedSingle = applyRadialDeadzone(partialRaw, 0, GAMEPAD_DEADZONE).x;
+      pads = [
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [partialRaw, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+          timestamp: 250,
+        }),
+      ];
+      // Byte 172 maps to ((172 / 255) * 2 - 1) ≈ 0.3490
+      emitHid([172, 128, 128, 128, 0x08, 0, 0]);
+      const res2d = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(res2d.fighterInput.moveX).toBeCloseTo(expectedSingle, 2);
+      expect(res2d.fighterInput.moveX).toBeLessThan(expectedSingle + 0.05);
+    } finally {
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      if (origNavHid) {
+        Object.defineProperty(globalThis.navigator, 'hid', origNavHid);
+      } else {
+        delete (globalThis.navigator as { hid?: unknown }).hid;
       }
     }
   });

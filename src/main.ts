@@ -21,6 +21,9 @@ function getEl<T extends HTMLElement>(id: string): T {
 const sceneContainer = getEl<HTMLDivElement>('scene-container');
 const titleOverlay = getEl<HTMLElement>('title-overlay');
 const titleCodexBtn = getEl<HTMLButtonElement>('title-codex-btn');
+const titleHidBtn = getEl<HTMLButtonElement>('title-hid-btn');
+const titleHidDot = getEl<HTMLSpanElement>('title-hid-dot');
+const titleHidLabel = getEl<HTMLSpanElement>('title-hid-label');
 const titleControllerBtn = getEl<HTMLButtonElement>('title-controller-btn');
 const titlePadDot = getEl<HTMLSpanElement>('title-pad-dot');
 const titleLoreStrip = getEl<HTMLParagraphElement>('title-lore-strip');
@@ -193,6 +196,18 @@ function cycleP2Monster(): void {
   engine.setPlayer2Monster(next);
 }
 
+async function handleConnectWebHid(triggerBtn?: HTMLButtonElement): Promise<void> {
+  if (triggerBtn) blurButton(triggerBtn);
+  const status = await engine.requestWebHidController();
+  if (!status.supported) {
+    showToast('WebHID is not supported in this browser.', 3000);
+  } else if (status.connected) {
+    showToast(`Direct HID active: ${status.deviceName || 'Controller'}`, 2800);
+  } else {
+    showToast('No WebHID controller selected.', 2200);
+  }
+}
+
 const tester = new ControllerTester(controllerTesterModal, {
   onClose: () => engine.setControllerTesterOpen(false),
   onDeadzoneChange: (val) => {
@@ -229,6 +244,7 @@ const tester = new ControllerTester(controllerTesterModal, {
     engine.resetGamepadBindings();
     showToast('Reset controller mapping to defaults', 1800);
   },
+  onConnectWebHid: () => handleConnectWebHid(),
 });
 
 const codexModal = new CodexModal(codexModalEl, {
@@ -567,6 +583,9 @@ function syncUI(snap: HudSnapshot): void {
   }
 
   titlePadDot.classList.toggle('connected', snap.gamepadConnected);
+  titleHidBtn.hidden = !snap.webHidSupported;
+  titleHidDot.classList.toggle('connected', snap.webHidConnected);
+  titleHidLabel.textContent = snap.webHidConnected ? 'HID Active ✓' : 'Direct HID (AR)';
   gamepadIndicator.classList.toggle('connected', snap.gamepadConnected);
   gamepadText.textContent = snap.gamepadConnected ? `${snap.gamepadLabel}` : 'No Gamepad';
 
@@ -738,6 +757,9 @@ titleCodexBtn.addEventListener('click', () => {
   const snap = engine.getSnapshot();
   codexModal.setOpen(!codexModal.isOpen(), snap.playerMonsterKey);
   syncUI(snap);
+});
+titleHidBtn.addEventListener('click', () => {
+  void handleConnectWebHid(titleHidBtn);
 });
 titleControllerBtn.addEventListener('click', () => {
   blurButton(titleControllerBtn);

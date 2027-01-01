@@ -583,6 +583,10 @@ export interface GamepadDiagnosticsSnapshot {
   decodedDpad: { up: boolean; down: boolean; left: boolean; right: boolean };
   activeKeys: string[];
   activeAndroidActions?: string[];
+  webHidSupported?: boolean;
+  webHidConnected?: boolean;
+  webHidDeviceName?: string;
+  webHidReportCount?: number;
 }
 
 export interface HudInputTelemetry {

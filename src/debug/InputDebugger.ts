@@ -37,6 +37,7 @@ export interface AuraDebugGlobalApi {
   enabled: (on?: boolean) => boolean;
   clear: () => void;
   getEngineState: () => AuraEngineDebugState | null;
+  hidInfo: () => unknown;
   readonly events: readonly AuraDebugEvent[];
 }
 
@@ -321,6 +322,13 @@ export class InputDebugger {
       enabled: (on?: boolean) => self.setEnabled(on),
       clear: () => self.clear(),
       getEngineState: () => self.safeEngineState(),
+      hidInfo: () => {
+        const info = self.safeInputSnapshot()?.webHid ?? null;
+        if (self.consoleEnabled) {
+          console.log('[AURA-DEBUG] WebHID Info:', info);
+        }
+        return info;
+      },
       get events(): readonly AuraDebugEvent[] {
         return self.ringBuffer.slice();
       },
@@ -798,6 +806,17 @@ export class InputDebugger {
         lines.push(
           `  xr:${s.index} accepted=${s.acceptedByFilter} ray=${s.targetRayMode} hand=${s.handedness} hasHand=${s.hasHand} profiles=[${s.profiles.join(',')}] ax=[${s.axes.join(',')}] btn=[${s.pressedButtons.join(',')}]`,
         );
+      }
+      if (snap.webHid) {
+        const wh = snap.webHid;
+        lines.push(
+          `WebHID: supported=${wh.supported} connected=${wh.connected} reports=${wh.reportCount} lastId=${wh.lastReportId ?? 'none'} stick=(${wh.leftStick.x},${wh.leftStick.y}) dpad=${wh.dpad.up ? 'U' : ''}${wh.dpad.down ? 'D' : ''}${wh.dpad.left ? 'L' : ''}${wh.dpad.right ? 'R' : ''} raw="${wh.lastRawHex}"`,
+        );
+        for (const d of wh.devices) {
+          lines.push(
+            `  hid ${d.vendorId}:${d.productId} "${d.productName}" opened=${d.opened} rpts=[${d.compiledReportIds.join(',')}] axes=[${d.axisKeys.join(',')}] hat=${d.hasHat} btns=${d.buttonCount}`,
+          );
+        }
       }
     }
 

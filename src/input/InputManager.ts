@@ -16,6 +16,8 @@ import type {
   RemappableAction,
   XRInputSourceInfo,
 } from '../game/types';
+import { WebHidGamepadManager } from './WebHidGamepad';
+import type { WebHidDebugState, WebHidStatus } from './WebHidGamepad';
 
 interface LegacyNavigator extends Navigator {
   webkitGetGamepads?: () => ArrayLike<Gamepad | null>;
@@ -92,12 +94,14 @@ export interface InputDebugSnapshot {
   leftStickRaw: DeadzoneVec2;
   leftStickOut: DeadzoneVec2;
   compactDebugLine: string;
+  webHid: WebHidDebugState;
 }
 
 export interface InputDebugObserver {
   onKeyEvent?: (ev: InputKeyEventDebugInfo) => void;
   onGamepadEvent?: (type: 'gamepadconnected' | 'gamepaddisconnected', gp: Gamepad) => void;
   onWindowBlur?: () => void;
+  onHidEvent?: (event: string, detail?: unknown) => void;
 }
 
 type AndroidGamepadKeyAction = 'light' | 'dash' | 'heavy' | 'special' | 'block' | 'start' | 'recenter';
@@ -433,6 +437,7 @@ export class InputManager {
 
   private lastDiagnostics: GamepadDiagnosticsSnapshot = this.buildEmptyDiagnostics();
   private debugObserver: InputDebugObserver | null = null;
+  private readonly webHid: WebHidGamepadManager;
 
   private readonly camForward = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
@@ -447,6 +452,9 @@ export class InputManager {
   private readonly onGamepadDisconnectedBound: (e: GamepadEvent) => void;
 
   constructor() {
+    this.webHid = new WebHidGamepadManager((event, detail) => {
+      this.debugObserver?.onHidEvent?.(event, detail);
+    });
     this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
     this.onBlurBound = () => {
@@ -485,13 +493,29 @@ export class InputManager {
       window.addEventListener('gamepadconnected', this.onGamepadConnectedBound);
       window.addEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
     }
+    if (typeof navigator !== 'undefined') {
+      void this.webHid.tryAutoReconnect();
+    }
   }
 
   public setDebugObserver(observer: InputDebugObserver | null): void {
     this.debugObserver = observer;
   }
 
+  public requestWebHidDevice(): Promise<WebHidStatus> {
+    return this.webHid.requestDevice();
+  }
+
+  public getWebHidStatus(): WebHidStatus {
+    return this.webHid.getStatus();
+  }
+
+  public reconnectWebHid(): Promise<number> {
+    return this.webHid.tryAutoReconnect();
+  }
+
   public dispose(): void {
+    this.webHid.dispose();
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDownBound, true);
       window.removeEventListener('keyup', this.onKeyUpBound, true);
@@ -651,6 +675,7 @@ export class InputManager {
       leftStickRaw: { ...this.lastDiagnostics.leftStickRaw },
       leftStickOut: { ...this.lastDiagnostics.leftStickOut },
       compactDebugLine: this.lastDebugLine,
+      webHid: this.webHid.getDebugState(),
     };
   }
 
@@ -869,8 +894,24 @@ export class InputManager {
 
     const collected = this.collectInputs(xrSession);
     const active = this.selectCandidate(collected.candidates);
+    const hidState = this.webHid.getState();
+    const hidLive =
+      !enablePlayer2 &&
+      this.preferredDeviceKey === null &&
+      hidState.connected &&
+      hidState.reportCount > 0;
     const hadGamepad = this.gamepadConnected;
-    this.applyActiveCandidate(active);
+    if (active) {
+      this.applyActiveCandidate(active);
+    } else if (hidLive) {
+      this.gamepadConnected = true;
+      this.activeGamepadIndex = null;
+      this.activeSource = 'none';
+      this.lastActiveGamepad = null;
+      this.gamepadLabel = this.formatGamepadLabel(hidState.deviceName || 'Direct HID');
+    } else {
+      this.applyActiveCandidate(null);
+    }
     if (hadGamepad && !this.gamepadConnected) {
       this.consumeBuffers();
     }
@@ -897,10 +938,7 @@ export class InputManager {
     let gpStartTapped = false;
     let gpPlaceToggle = false;
 
-    if (active) {
-      const gp = active.gamepad;
-      const isXRMode = active.source === 'xr' || gp.mapping === 'xr-standard';
-
+    if (active || hidLive) {
       let light = false;
       let dash = false;
       let heavy = false;
@@ -916,158 +954,54 @@ export class InputManager {
       let dpadRight = false;
       let rightStick: DeadzoneVec2 = { x: 0, y: 0 };
 
-      if (isXRMode) {
-        const xrCandidates =
-          active.source === 'xr'
-            ? collected.candidates.filter((c) => c.source === 'xr')
-            : [active];
-        let xrStickX = 0;
-        let xrStickY = 0;
-        for (const c of xrCandidates) {
-          const xrState = this.readXrCandidateInputs(c);
-          const stick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
-          xrStickX += stick.x;
-          xrStickY += stick.y;
-          if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
-            rightStick = applyRadialDeadzone(xrState.rightRaw.x, xrState.rightRaw.y, this.deadzone);
-          }
+      if (!active && hidLive) {
+        const hidStick = applyRadialDeadzone(
+          hidState.leftStick.x,
+          hidState.leftStick.y,
+          this.deadzone,
+        );
+        rightStick = applyRadialDeadzone(
+          hidState.rightStick.x,
+          hidState.rightStick.y,
+          this.deadzone,
+        );
+        rawX += hidStick.x;
+        rawZ += hidStick.y;
+        stickNavX = hidStick.x;
+        stickNavY = hidStick.y;
+        dpadUp = hidState.dpad.up;
+        dpadDown = hidState.dpad.down;
+        dpadLeft = hidState.dpad.left;
+        dpadRight = hidState.dpad.right;
+        light = hidState.mappedButtons.light;
+        dash = hidState.mappedButtons.dash;
+        heavy = hidState.mappedButtons.heavy;
+        specialY = hidState.mappedButtons.specialAlt;
+        block = hidState.mappedButtons.block;
+        specialR1 = hidState.mappedButtons.special;
+        select = hidState.mappedButtons.select;
+        start = hidState.mappedButtons.start;
+        l3 = hidState.mappedButtons.place;
+      } else if (active) {
+        const gp = active.gamepad;
+        const isXRMode = active.source === 'xr' || gp.mapping === 'xr-standard';
 
-          light = light || xrState.light;
-          dash = dash || xrState.dash;
-          heavy = heavy || xrState.heavy;
-          specialY = specialY || xrState.specialY;
-          block = block || xrState.block;
-          specialR1 = specialR1 || xrState.specialR1;
-          select = select || xrState.select;
-          start = start || xrState.start;
-          l3 = l3 || xrState.l3;
-
-          dpadUp = dpadUp || xrState.dpad.up;
-          dpadDown = dpadDown || xrState.dpad.down;
-          dpadLeft = dpadLeft || xrState.dpad.left;
-          dpadRight = dpadRight || xrState.dpad.right;
-        }
-
-        // Still honor paired Bluetooth gamepad buttons, D-pad & stick while an XR input source is active
-        if (!enablePlayer2 && active.source === 'xr' && !(this.preferredDeviceKey?.startsWith('gp:'))) {
-          const btPads = collected.candidates
-            .filter((c) => this.isUsableBtGamepad(c))
-            .sort((a, b) => this.scoreCandidate(b) - this.scoreCandidate(a));
-          const hasNonSuspectBtPad = btPads.some((c) => !this.isSuspectComposite(c));
-          const b = this.bindings;
-          for (const btPad of btPads) {
-            if (this.canReadCandidateLeftStick(btPad, hasNonSuspectBtPad)) {
-              const btStick = applyRadialDeadzone(
-                btPad.gamepad.axes[0] ?? 0,
-                btPad.gamepad.axes[1] ?? 0,
-                this.deadzone,
-              );
-              xrStickX += btStick.x;
-              xrStickY += btStick.y;
-            }
-            light = light || this.isCandidateButtonPressed(btPad, b.light);
-            dash = dash || this.isCandidateButtonPressed(btPad, b.dash);
-            heavy = heavy || this.isCandidateButtonPressed(btPad, b.heavy);
-            specialY = specialY || this.isCandidateButtonPressed(btPad, b.specialAlt);
-            block = block || this.isCandidateButtonPressed(btPad, b.block);
-            specialR1 = specialR1 || this.isCandidateButtonPressed(btPad, b.special);
-            select = select || this.isCandidateButtonPressed(btPad, b.select);
-            start = start || this.isCandidateButtonPressed(btPad, b.start);
-            l3 = l3 || this.isCandidateButtonPressed(btPad, b.place);
-            const btDpad = this.readCandidateDpad(btPad);
-            dpadUp = dpadUp || btDpad.up;
-            dpadDown = dpadDown || btDpad.down;
-            dpadLeft = dpadLeft || btDpad.left;
-            dpadRight = dpadRight || btDpad.right;
-          }
-        }
-
-        const xrMag = Math.hypot(xrStickX, xrStickY);
-        if (xrMag > 1) {
-          xrStickX /= xrMag;
-          xrStickY /= xrMag;
-        }
-        rawX += xrStickX;
-        rawZ += xrStickY;
-        stickNavX = xrStickX;
-        stickNavY = xrStickY;
-        if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
-          rightStick = { x: xrStickX, y: xrStickY };
-        }
-      } else {
-        const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
-        const hasNonSuspectBtPad = usableBtPads.some((c) => !this.isSuspectComposite(c));
-        const allowActiveStick =
-          this.preferredDeviceKey !== null ||
-          this.canReadCandidateLeftStick(active, hasNonSuspectBtPad);
-        const stick = allowActiveStick
-          ? applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, this.deadzone)
-          : { x: 0, y: 0 };
-        let mergedStickX = stick.x;
-        let mergedStickY = stick.y;
-
-        rightStick = allowActiveStick
-          ? applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, this.deadzone)
-          : { x: 0, y: 0 };
-
-        const b = this.bindings;
-        light = this.isCandidateButtonPressed(active, b.light);
-        dash = this.isCandidateButtonPressed(active, b.dash);
-        heavy = this.isCandidateButtonPressed(active, b.heavy);
-        specialY = this.isCandidateButtonPressed(active, b.specialAlt);
-        block = this.isCandidateButtonPressed(active, b.block);
-        specialR1 = this.isCandidateButtonPressed(active, b.special);
-        select = this.isCandidateButtonPressed(active, b.select);
-        start = this.isCandidateButtonPressed(active, b.start);
-        l3 = this.isCandidateButtonPressed(active, b.place);
-
-        const dpad = this.readCandidateDpad(active);
-        dpadUp = dpad.up;
-        dpadDown = dpad.down;
-        dpadLeft = dpad.left;
-        dpadRight = dpad.right;
-
-        // Multi-slot 1P merging: honor split-node Bluetooth controllers (buttons on one slot, hat/D-pad on another)
-        if (!enablePlayer2 && this.preferredDeviceKey === null) {
-          for (const other of usableBtPads) {
-            if (other.key === active.key) continue;
-            if (this.canReadCandidateLeftStick(other, hasNonSuspectBtPad)) {
-              const otherStick = applyRadialDeadzone(
-                other.gamepad.axes[0] ?? 0,
-                other.gamepad.axes[1] ?? 0,
-                this.deadzone,
-              );
-              mergedStickX += otherStick.x;
-              mergedStickY += otherStick.y;
-            }
-            light = light || this.isCandidateButtonPressed(other, b.light);
-            dash = dash || this.isCandidateButtonPressed(other, b.dash);
-            heavy = heavy || this.isCandidateButtonPressed(other, b.heavy);
-            specialY = specialY || this.isCandidateButtonPressed(other, b.specialAlt);
-            block = block || this.isCandidateButtonPressed(other, b.block);
-            specialR1 = specialR1 || this.isCandidateButtonPressed(other, b.special);
-            select = select || this.isCandidateButtonPressed(other, b.select);
-            start = start || this.isCandidateButtonPressed(other, b.start);
-            l3 = l3 || this.isCandidateButtonPressed(other, b.place);
-            const otherDpad = this.readCandidateDpad(other);
-            dpadUp = dpadUp || otherDpad.up;
-            dpadDown = dpadDown || otherDpad.down;
-            dpadLeft = dpadLeft || otherDpad.left;
-            dpadRight = dpadRight || otherDpad.right;
-          }
-
-          // Bidirectional merge: honor OpenXR-bridged XRInputSource gamepads even when gp:* stays active
-          const xrCandidates = collected.candidates.filter(
-            (c) => c.source === 'xr' && c.key !== active.key,
-          );
-          for (const xrCand of xrCandidates) {
-            const xrState = this.readXrCandidateInputs(xrCand);
-            const xrStick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
-            mergedStickX += xrStick.x;
-            mergedStickY += xrStick.y;
+        if (isXRMode) {
+          const xrCandidates =
+            active.source === 'xr'
+              ? collected.candidates.filter((c) => c.source === 'xr')
+              : [active];
+          let xrStickX = 0;
+          let xrStickY = 0;
+          for (const c of xrCandidates) {
+            const xrState = this.readXrCandidateInputs(c);
+            const stick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
+            xrStickX += stick.x;
+            xrStickY += stick.y;
             if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
               rightStick = applyRadialDeadzone(xrState.rightRaw.x, xrState.rightRaw.y, this.deadzone);
             }
+
             light = light || xrState.light;
             dash = dash || xrState.dash;
             heavy = heavy || xrState.heavy;
@@ -1077,22 +1011,208 @@ export class InputManager {
             select = select || xrState.select;
             start = start || xrState.start;
             l3 = l3 || xrState.l3;
+
             dpadUp = dpadUp || xrState.dpad.up;
             dpadDown = dpadDown || xrState.dpad.down;
             dpadLeft = dpadLeft || xrState.dpad.left;
             dpadRight = dpadRight || xrState.dpad.right;
           }
-        }
 
-        const mag = Math.hypot(mergedStickX, mergedStickY);
-        if (mag > 1) {
-          mergedStickX /= mag;
-          mergedStickY /= mag;
+          // Still honor paired Bluetooth gamepad buttons, D-pad & stick while an XR input source is active
+          if (!enablePlayer2 && active.source === 'xr' && !(this.preferredDeviceKey?.startsWith('gp:'))) {
+            const btPads = collected.candidates
+              .filter((c) => this.isUsableBtGamepad(c))
+              .sort((a, b) => this.scoreCandidate(b) - this.scoreCandidate(a));
+            const hasNonSuspectBtPad = btPads.some((c) => !this.isSuspectComposite(c));
+            const b = this.bindings;
+            for (const btPad of btPads) {
+              if (this.canReadCandidateLeftStick(btPad, hasNonSuspectBtPad)) {
+                const btStick = applyRadialDeadzone(
+                  btPad.gamepad.axes[0] ?? 0,
+                  btPad.gamepad.axes[1] ?? 0,
+                  this.deadzone,
+                );
+                xrStickX += btStick.x;
+                xrStickY += btStick.y;
+              }
+              light = light || this.isCandidateButtonPressed(btPad, b.light);
+              dash = dash || this.isCandidateButtonPressed(btPad, b.dash);
+              heavy = heavy || this.isCandidateButtonPressed(btPad, b.heavy);
+              specialY = specialY || this.isCandidateButtonPressed(btPad, b.specialAlt);
+              block = block || this.isCandidateButtonPressed(btPad, b.block);
+              specialR1 = specialR1 || this.isCandidateButtonPressed(btPad, b.special);
+              select = select || this.isCandidateButtonPressed(btPad, b.select);
+              start = start || this.isCandidateButtonPressed(btPad, b.start);
+              l3 = l3 || this.isCandidateButtonPressed(btPad, b.place);
+              const btDpad = this.readCandidateDpad(btPad);
+              dpadUp = dpadUp || btDpad.up;
+              dpadDown = dpadDown || btDpad.down;
+              dpadLeft = dpadLeft || btDpad.left;
+              dpadRight = dpadRight || btDpad.right;
+            }
+          }
+
+          if (hidLive) {
+            const hidStick = applyRadialDeadzone(
+              hidState.leftStick.x,
+              hidState.leftStick.y,
+              this.deadzone,
+            );
+            if (Math.hypot(hidStick.x, hidStick.y) > Math.hypot(xrStickX, xrStickY)) {
+              xrStickX = hidStick.x;
+              xrStickY = hidStick.y;
+            }
+            const hidRight = applyRadialDeadzone(
+              hidState.rightStick.x,
+              hidState.rightStick.y,
+              this.deadzone,
+            );
+            if (Math.hypot(hidRight.x, hidRight.y) > Math.hypot(rightStick.x, rightStick.y)) {
+              rightStick = hidRight;
+            }
+            dpadUp = dpadUp || hidState.dpad.up;
+            dpadDown = dpadDown || hidState.dpad.down;
+            dpadLeft = dpadLeft || hidState.dpad.left;
+            dpadRight = dpadRight || hidState.dpad.right;
+          }
+
+          const xrMag = Math.hypot(xrStickX, xrStickY);
+          if (xrMag > 1) {
+            xrStickX /= xrMag;
+            xrStickY /= xrMag;
+          }
+          rawX += xrStickX;
+          rawZ += xrStickY;
+          stickNavX = xrStickX;
+          stickNavY = xrStickY;
+          if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
+            rightStick = { x: xrStickX, y: xrStickY };
+          }
+        } else {
+          const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
+          const hasNonSuspectBtPad = usableBtPads.some((c) => !this.isSuspectComposite(c));
+          const allowActiveStick =
+            this.preferredDeviceKey !== null ||
+            this.canReadCandidateLeftStick(active, hasNonSuspectBtPad);
+          const stick = allowActiveStick
+            ? applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, this.deadzone)
+            : { x: 0, y: 0 };
+          let mergedStickX = stick.x;
+          let mergedStickY = stick.y;
+
+          rightStick = allowActiveStick
+            ? applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, this.deadzone)
+            : { x: 0, y: 0 };
+
+          const b = this.bindings;
+          light = this.isCandidateButtonPressed(active, b.light);
+          dash = this.isCandidateButtonPressed(active, b.dash);
+          heavy = this.isCandidateButtonPressed(active, b.heavy);
+          specialY = this.isCandidateButtonPressed(active, b.specialAlt);
+          block = this.isCandidateButtonPressed(active, b.block);
+          specialR1 = this.isCandidateButtonPressed(active, b.special);
+          select = this.isCandidateButtonPressed(active, b.select);
+          start = this.isCandidateButtonPressed(active, b.start);
+          l3 = this.isCandidateButtonPressed(active, b.place);
+
+          const dpad = this.readCandidateDpad(active);
+          dpadUp = dpad.up;
+          dpadDown = dpad.down;
+          dpadLeft = dpad.left;
+          dpadRight = dpad.right;
+
+          // Multi-slot 1P merging: honor split-node Bluetooth controllers (buttons on one slot, hat/D-pad on another)
+          if (!enablePlayer2 && this.preferredDeviceKey === null) {
+            for (const other of usableBtPads) {
+              if (other.key === active.key) continue;
+              if (this.canReadCandidateLeftStick(other, hasNonSuspectBtPad)) {
+                const otherStick = applyRadialDeadzone(
+                  other.gamepad.axes[0] ?? 0,
+                  other.gamepad.axes[1] ?? 0,
+                  this.deadzone,
+                );
+                mergedStickX += otherStick.x;
+                mergedStickY += otherStick.y;
+              }
+              light = light || this.isCandidateButtonPressed(other, b.light);
+              dash = dash || this.isCandidateButtonPressed(other, b.dash);
+              heavy = heavy || this.isCandidateButtonPressed(other, b.heavy);
+              specialY = specialY || this.isCandidateButtonPressed(other, b.specialAlt);
+              block = block || this.isCandidateButtonPressed(other, b.block);
+              specialR1 = specialR1 || this.isCandidateButtonPressed(other, b.special);
+              select = select || this.isCandidateButtonPressed(other, b.select);
+              start = start || this.isCandidateButtonPressed(other, b.start);
+              l3 = l3 || this.isCandidateButtonPressed(other, b.place);
+              const otherDpad = this.readCandidateDpad(other);
+              dpadUp = dpadUp || otherDpad.up;
+              dpadDown = dpadDown || otherDpad.down;
+              dpadLeft = dpadLeft || otherDpad.left;
+              dpadRight = dpadRight || otherDpad.right;
+            }
+
+            // Bidirectional merge: honor OpenXR-bridged XRInputSource gamepads even when gp:* stays active
+            const xrCandidates = collected.candidates.filter(
+              (c) => c.source === 'xr' && c.key !== active.key,
+            );
+            for (const xrCand of xrCandidates) {
+              const xrState = this.readXrCandidateInputs(xrCand);
+              const xrStick = applyRadialDeadzone(xrState.stickRaw.x, xrState.stickRaw.y, this.deadzone);
+              mergedStickX += xrStick.x;
+              mergedStickY += xrStick.y;
+              if (Math.hypot(rightStick.x, rightStick.y) < 0.01) {
+                rightStick = applyRadialDeadzone(xrState.rightRaw.x, xrState.rightRaw.y, this.deadzone);
+              }
+              light = light || xrState.light;
+              dash = dash || xrState.dash;
+              heavy = heavy || xrState.heavy;
+              specialY = specialY || xrState.specialY;
+              block = block || xrState.block;
+              specialR1 = specialR1 || xrState.specialR1;
+              select = select || xrState.select;
+              start = start || xrState.start;
+              l3 = l3 || xrState.l3;
+              dpadUp = dpadUp || xrState.dpad.up;
+              dpadDown = dpadDown || xrState.dpad.down;
+              dpadLeft = dpadLeft || xrState.dpad.left;
+              dpadRight = dpadRight || xrState.dpad.right;
+            }
+
+            // Direct WebHID dominant-vector stick + D-pad merge (bypasses Android XR Full Space MotionEvent drop)
+            if (hidLive) {
+              const hidStick = applyRadialDeadzone(
+                hidState.leftStick.x,
+                hidState.leftStick.y,
+                this.deadzone,
+              );
+              if (Math.hypot(hidStick.x, hidStick.y) > Math.hypot(mergedStickX, mergedStickY)) {
+                mergedStickX = hidStick.x;
+                mergedStickY = hidStick.y;
+              }
+              const hidRight = applyRadialDeadzone(
+                hidState.rightStick.x,
+                hidState.rightStick.y,
+                this.deadzone,
+              );
+              if (Math.hypot(hidRight.x, hidRight.y) > Math.hypot(rightStick.x, rightStick.y)) {
+                rightStick = hidRight;
+              }
+              dpadUp = dpadUp || hidState.dpad.up;
+              dpadDown = dpadDown || hidState.dpad.down;
+              dpadLeft = dpadLeft || hidState.dpad.left;
+              dpadRight = dpadRight || hidState.dpad.right;
+            }
+          }
+
+          const mag = Math.hypot(mergedStickX, mergedStickY);
+          if (mag > 1) {
+            mergedStickX /= mag;
+            mergedStickY /= mag;
+          }
+          rawX += mergedStickX;
+          rawZ += mergedStickY;
+          stickNavX = mergedStickX;
+          stickNavY = mergedStickY;
         }
-        rawX += mergedStickX;
-        rawZ += mergedStickY;
-        stickNavX = mergedStickX;
-        stickNavY = mergedStickY;
       }
 
       if (dpadUp) stickNavY = -1;
@@ -2208,8 +2328,12 @@ export class InputManager {
       collected.xrInputSources.length > 0
         ? ` | XR:${collected.xrInputSources.map((s) => `${s.targetRayMode}:${s.axesCount}a/${s.buttonsCount}b`).join(',')}`
         : '';
+    const hidState = this.webHid.getState();
+    const hidPart = hidState.connected
+      ? ` | HID:${hidState.reportCount}(${hidState.leftStick.x.toFixed(1)},${hidState.leftStick.y.toFixed(1)})`
+      : '';
 
-    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}${xrPart}`;
+    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}${xrPart}${hidPart}`;
   }
 
   private getActiveAndroidActions(): string[] {
@@ -2252,6 +2376,10 @@ export class InputManager {
       decodedDpad: { up: false, down: false, left: false, right: false },
       activeKeys: [],
       activeAndroidActions: [],
+      webHidSupported: this.webHid?.isSupported() ?? false,
+      webHidConnected: false,
+      webHidDeviceName: '',
+      webHidReportCount: 0,
     };
   }
 
@@ -2259,6 +2387,18 @@ export class InputManager {
     collected: CollectedInputs,
     active: GamepadCandidate | null,
   ): GamepadDiagnosticsSnapshot {
+    const hidState = this.webHid.getState();
+    const hidLive =
+      this.preferredDeviceKey === null &&
+      hidState.connected &&
+      hidState.reportCount > 0;
+    const hidMeta = {
+      webHidSupported: hidState.supported,
+      webHidConnected: hidState.connected,
+      webHidDeviceName: hidState.deviceName,
+      webHidReportCount: hidState.reportCount,
+    };
+
     const devices: GamepadDeviceInfo[] = collected.candidates.map((c) => ({
       key: c.key,
       source: c.source,
@@ -2295,6 +2435,12 @@ export class InputManager {
       left: this.isArrowDown('ArrowLeft'),
       right: this.isArrowDown('ArrowRight'),
     };
+    if (hidLive) {
+      decodedDpad.up = decodedDpad.up || hidState.dpad.up;
+      decodedDpad.down = decodedDpad.down || hidState.dpad.down;
+      decodedDpad.left = decodedDpad.left || hidState.dpad.left;
+      decodedDpad.right = decodedDpad.right || hidState.dpad.right;
+    }
     const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
     const xrCandidates = collected.candidates.filter((c) => c.source === 'xr');
     if (active) {
@@ -2324,8 +2470,51 @@ export class InputManager {
     }
 
     if (!active) {
+      if (hidLive) {
+        return {
+          ...this.buildEmptyDiagnostics(),
+          ...hidMeta,
+          connected: true,
+          activeId: hidState.deviceName || 'Direct HID',
+          mapping: 'webhid',
+          isSecureContext: collected.isSecureContext,
+          gamepadApiAvailable: collected.gamepadApiAvailable,
+          rawSlotCount: collected.rawSlotCount,
+          connectedEventCount: this.connectedEventCount,
+          xrInputSources: collected.xrInputSources,
+          lastKeyEvent: this.lastKeyEvent,
+          devices,
+          leftStickRaw: { ...hidState.leftStick },
+          leftStickOut: applyRadialDeadzone(
+            hidState.leftStick.x,
+            hidState.leftStick.y,
+            this.deadzone,
+          ),
+          rightStickRaw: { ...hidState.rightStick },
+          rightStickOut: applyRadialDeadzone(
+            hidState.rightStick.x,
+            hidState.rightStick.y,
+            this.deadzone,
+          ),
+          axes: [
+            hidState.leftStick.x,
+            hidState.leftStick.y,
+            hidState.rightStick.x,
+            hidState.rightStick.y,
+          ],
+          buttons: hidState.buttons.map((pressed, index) => ({
+            index,
+            pressed,
+            value: pressed ? 1 : 0,
+          })),
+          decodedDpad,
+          activeKeys,
+          activeAndroidActions,
+        };
+      }
       return {
         ...this.buildEmptyDiagnostics(),
+        ...hidMeta,
         isSecureContext: collected.isSecureContext,
         gamepadApiAvailable: collected.gamepadApiAvailable,
         rawSlotCount: collected.rawSlotCount,
@@ -2371,8 +2560,17 @@ export class InputManager {
         }
       }
     }
-    const rx = activeGp.axes[2] ?? 0;
-    const ry = activeGp.axes[3] ?? 0;
+    let rx = activeGp.axes[2] ?? 0;
+    let ry = activeGp.axes[3] ?? 0;
+    if (hidLive) {
+      if (Math.hypot(hidState.leftStick.x, hidState.leftStick.y) > Math.hypot(leftRaw.x, leftRaw.y)) {
+        leftRaw = { ...hidState.leftStick };
+      }
+      if (Math.hypot(hidState.rightStick.x, hidState.rightStick.y) > Math.hypot(rx, ry)) {
+        rx = hidState.rightStick.x;
+        ry = hidState.rightStick.y;
+      }
+    }
 
     const buttons: GamepadButtonReading[] = [];
     if (this.preferredDeviceKey !== null) {
@@ -2423,6 +2621,7 @@ export class InputManager {
     }
 
     return {
+      ...hidMeta,
       connected: true,
       activeIndex: active.index,
       activeKey: active.key,
