@@ -37,7 +37,7 @@ interface CollectedInputs {
   rawSlotCount: number;
 }
 
-type AndroidGamepadKeyAction = 'light' | 'dash' | 'heavy' | 'special' | 'block' | 'enter' | 'recenter';
+type AndroidGamepadKeyAction = 'light' | 'dash' | 'heavy' | 'special' | 'block' | 'start' | 'recenter';
 
 const KNOWN_GAMEPAD_ID_RE =
   /xbox|dualsense|dualshock|playstation|wireless controller|8bitdo|pro controller|gamepad|joystick|backbone|razer|kishi|gamesir|stadia|luna|nintendo|switch|joy-con|ipega|mocute|steelseries|logitech|xreal/i;
@@ -254,6 +254,7 @@ export class InputManager {
   private keySpecialQueued = false;
   private keyRecenterQueued = false;
   private keyEnterQueued = false;
+  private keyStartQueued = false;
   private keyEscapeQueued = false;
   private keyMuteQueued = false;
   private keyMusicMuteQueued = false;
@@ -919,7 +920,8 @@ export class InputManager {
 
     const navConfirm = !suspendGameplay && (gpLightPressed || this.keyEnterQueued || this.keyLightQueued);
     const navBack = !suspendGameplay && (gpDashPressed || this.keyEscapeQueued);
-    const pausePressed = !suspendGameplay && !placementActive && (gpStartTapped || this.keyEscapeQueued);
+    const startTapped = !suspendGameplay && (gpStartTapped || this.keyStartQueued);
+    const pausePressed = !suspendGameplay && !placementActive && (startTapped || this.keyEscapeQueued);
 
     let fighterInput = createEmptyInput();
     let confirmPressed = false;
@@ -1054,6 +1056,7 @@ export class InputManager {
     this.keySpecialQueued = false;
     this.keyRecenterQueued = false;
     this.keyEnterQueued = false;
+    this.keyStartQueued = false;
     this.keyEscapeQueued = false;
     this.keyMuteQueued = false;
     this.keyMusicMuteQueued = false;
@@ -1080,7 +1083,7 @@ export class InputManager {
       player2GamepadLabel: this.p2GamepadLabel,
       recenterRequested,
       restartRequested,
-      startTapped: suspendGameplay ? false : gpStartTapped,
+      startTapped,
       pausePressed,
       navUp,
       navDown,
@@ -1554,7 +1557,7 @@ export class InputManager {
           return 'block';
         case 'GamepadStart':
         case 'GamepadButtonStart':
-          return 'enter';
+          return 'start';
         case 'GamepadSelect':
         case 'GamepadButtonSelect':
           return 'recenter';
@@ -1585,7 +1588,7 @@ export class InputManager {
       case 102:
         return 'block';
       case 108:
-        return 'enter';
+        return 'start';
       case 109:
         return 'recenter';
       default:
@@ -1650,8 +1653,8 @@ export class InputManager {
           case 'special':
             this.keySpecialQueued = true;
             break;
-          case 'enter':
-            this.keyEnterQueued = true;
+          case 'start':
+            this.keyStartQueued = true;
             break;
           case 'recenter':
             this.keyRecenterQueued = true;

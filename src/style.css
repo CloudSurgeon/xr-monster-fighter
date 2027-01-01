@@ -317,6 +317,10 @@ body.xr-active .ui-shell {
   transition: transform 0.12s ease, background-color 0.15s ease, opacity 0.15s ease;
 }
 
+.hud-btn[hidden] {
+  display: none;
+}
+
 .hud-btn:hover:not(:disabled) {
   transform: translateY(-1px);
 }
@@ -1340,6 +1344,35 @@ button.dev-pill:hover {
 
 .dock-strip[hidden] {
   display: none;
+}
+
+.xr-pause-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  max-width: calc(100vw - 24px);
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(12, 54, 82, 0.88);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(0, 245, 255, 0.68);
+  pointer-events: auto;
+}
+
+.xr-pause-dock[hidden] {
+  display: none;
+}
+
+#toolbar-pause-btn.paused {
+  background: rgba(0, 245, 255, 0.24);
+  border-color: rgba(255, 228, 77, 0.82);
+  color: #ffe44d;
 }
 
 /* Desktop Survival Perk Draft Mirror Dock */

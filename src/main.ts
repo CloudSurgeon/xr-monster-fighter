@@ -87,6 +87,8 @@ const yawRightBtn = getEl<HTMLButtonElement>('yaw-right-btn');
 const placeConfirmBtn = getEl<HTMLButtonElement>('place-confirm-btn');
 const placeCancelBtn = getEl<HTMLButtonElement>('place-cancel-btn');
 
+const xrPauseBtn = getEl<HTMLButtonElement>('xr-pause-btn');
+const xrPauseDock = getEl<HTMLDivElement>('xr-pause-dock');
 const xrPlaceBtn = getEl<HTMLButtonElement>('xr-place-btn');
 const xrScaleBtn = getEl<HTMLButtonElement>('xr-scale-btn');
 const xrInputsBtn = getEl<HTMLButtonElement>('xr-inputs-btn');
@@ -122,6 +124,7 @@ let arSupported = false;
 let controlsVisible = true;
 let lastTapeSig = '';
 let lastPauseSig = '';
+let lastXrPauseSig = '';
 let lastPerkSig = '';
 
 // Controller-first focus navigation state
@@ -393,13 +396,42 @@ function syncUI(snap: HudSnapshot): void {
         btn.textContent = item.value ? `${item.label}: ${item.value}` : item.label;
         btn.addEventListener('click', () => {
           btn.blur();
-          engine.executePauseMenuAction(item.id);
+          if (item.id === 'resume-ar') {
+            void handleEnterAR(btn);
+          } else {
+            engine.executePauseMenuAction(item.id);
+          }
         });
         pauseDock.appendChild(btn);
       });
     }
   } else {
     lastPauseSig = '';
+  }
+
+  // AR DOM-Overlay Pause Action Dock
+  const showXrPauseDock = snap.xrActive && snap.pauseMenuOpen;
+  xrPauseDock.hidden = !showXrPauseDock;
+  if (showXrPauseDock) {
+    const items = engine.getPauseMenuItems();
+    const sig = `${snap.pauseMenuIndex}|${items.map((i) => `${i.id}:${i.value ?? ''}`).join(',')}`;
+    if (sig !== lastXrPauseSig) {
+      lastXrPauseSig = sig;
+      xrPauseDock.innerHTML = '';
+      items.forEach((item, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `hud-btn ${idx === snap.pauseMenuIndex ? 'hud-btn-primary' : 'hud-btn-ghost'}`;
+        btn.textContent = item.value ? `${item.label}: ${item.value}` : item.label;
+        btn.addEventListener('click', () => {
+          btn.blur();
+          engine.executePauseMenuAction(item.id);
+        });
+        xrPauseDock.appendChild(btn);
+      });
+    }
+  } else {
+    lastXrPauseSig = '';
   }
 
   // Desktop Survival Perk Draft Mirror Dock
@@ -430,10 +462,28 @@ function syncUI(snap: HudSnapshot): void {
   }
 
   toolbarScaleLabel.textContent = `${snap.arenaScale.toFixed(1)}×`;
+  toolbarPauseBtn.classList.toggle('paused', snap.pauseMenuOpen);
+  toolbarPauseBtn.innerHTML = snap.pauseMenuOpen ? 'Resume <kbd>Esc</kbd>' : 'Pause <kbd>Esc</kbd>';
+  toolbarArBtn.hidden = !arSupported || snap.xrActive;
+  toolbarArBtn.textContent = snap.phase === 'title' ? 'Enter AR' : 'Resume in AR';
   toolbarMusicBtn.classList.toggle('muted', snap.musicMuted);
   toolbarMusicBtn.innerHTML = snap.musicMuted ? 'Music Off <kbd>N</kbd>' : 'Music <kbd>N</kbd>';
   toolbarMuteBtn.classList.toggle('muted', snap.muted);
   toolbarMuteBtn.innerHTML = snap.muted ? 'SFX Off <kbd>M</kbd>' : 'SFX <kbd>M</kbd>';
+
+  xrPauseBtn.hidden = snap.phase === 'title';
+  if (snap.phase === 'match_end') {
+    xrPauseBtn.textContent = 'Rematch';
+    xrPauseBtn.className = 'hud-btn hud-btn-primary';
+  } else if (snap.pauseMenuOpen) {
+    xrPauseBtn.textContent = 'Resume';
+    xrPauseBtn.className = 'hud-btn hud-btn-primary';
+  } else {
+    xrPauseBtn.textContent = 'Pause';
+    xrPauseBtn.className = 'hud-btn hud-btn-ghost';
+  }
+  xrPlaceBtn.textContent = snap.placementActive ? 'Lock' : 'Place';
+  xrPlaceBtn.className = `hud-btn ${snap.placementActive ? 'hud-btn-primary' : 'hud-btn-ghost'}`;
   xrInputsBtn.classList.toggle('muted', !snap.hudInputTelemetryEnabled);
 
   tester.setHudTelemetryChecked(snap.hudInputTelemetryEnabled);
@@ -485,6 +535,9 @@ const engine = new GameEngine(sceneContainer, {
   onXRSessionChange: (active, hasDomOverlay) => {
     xrOverlay.hidden = !(active && hasDomOverlay);
     syncUI(engine.getSnapshot());
+  },
+  onRequestEnterAR: () => {
+    void handleEnterAR(toolbarArBtn, true);
   },
   onNotice: (msg) => showToast(msg, 2200),
   onDiagnostics: (diag) => tester.update(diag),
@@ -570,7 +623,7 @@ async function detectAR(): Promise<void> {
   refreshNavFocus(engine.getSnapshot().phase);
 }
 
-async function handleEnterAR(trigger: HTMLButtonElement): Promise<void> {
+async function handleEnterAR(trigger: HTMLButtonElement, fromMenuAction: boolean = false): Promise<void> {
   blurButton(trigger);
   if (!arSupported) {
     showToast('WebXR immersive-ar requires Android XR / XREAL AURA Chrome over HTTPS.');
@@ -579,8 +632,21 @@ async function handleEnterAR(trigger: HTMLButtonElement): Promise<void> {
   try {
     await engine.enterAR(xrOverlay);
   } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
     const msg = err instanceof Error ? err.message : 'Unable to start immersive-ar session.';
-    showToast(`AR session error: ${msg}`, 4200);
+    const isGestureBlock =
+      fromMenuAction &&
+      (errName === 'SecurityError' ||
+        errName === 'NotAllowedError' ||
+        /user\s*(gesture|activation)/i.test(msg));
+    if (isGestureBlock) {
+      showToast("Tap 'Resume in AR' to return to full AR mode", 3600);
+      const targetBtn =
+        pauseDock.querySelector<HTMLButtonElement>('button') ?? toolbarArBtn;
+      targetBtn.focus();
+    } else {
+      showToast(`AR session error: ${msg}`, 4200);
+    }
   }
 }
 
@@ -743,7 +809,21 @@ placeCancelBtn.addEventListener('click', () => {
   engine.cancelPlacement();
 });
 
-// XR DOM overlay bar
+// XR DOM overlay bar — block WebXR selectstart when tapping overlay buttons
+xrOverlay.addEventListener('beforexrselect', (ev) => {
+  const target = ev.target as HTMLElement | null;
+  if (target?.closest('button, .xr-pause-dock, .xr-overlay-bar')) {
+    ev.preventDefault();
+  }
+});
+xrPauseBtn.addEventListener('click', () => {
+  blurButton(xrPauseBtn);
+  if (engine.getSnapshot().phase === 'match_end') {
+    engine.restartMatch();
+  } else {
+    engine.togglePauseMenu();
+  }
+});
 xrPlaceBtn.addEventListener('click', () => {
   blurButton(xrPlaceBtn);
   if (engine.getSnapshot().placementActive) {

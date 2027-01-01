@@ -84,6 +84,7 @@ export interface HudSnapshot {
   placementActive: boolean;
   placementHitLocked: boolean;
   xrActive: boolean;
+  arSupported: boolean;
   muted: boolean;
   musicMuted: boolean;
   gamepadConnected: boolean;
@@ -119,6 +120,7 @@ export interface HudSnapshot {
 export interface GameEngineCallbacks {
   onStateChange?: (snapshot: HudSnapshot) => void;
   onXRSessionChange?: (active: boolean, hasDomOverlay: boolean) => void;
+  onRequestEnterAR?: () => void;
   onNotice?: (message: string) => void;
   onDiagnostics?: (diag: GamepadDiagnosticsSnapshot) => void;
   onMenuNav?: (nav: Pick<InputPollResult, 'navUp' | 'navDown' | 'navLeft' | 'navRight' | 'navConfirm' | 'navBack'>) => void;
@@ -231,6 +233,7 @@ export class GameEngine {
 
   private xrSession: XRSession | null = null;
   private xrActive = false;
+  private arSupported = false;
   private pendingXRRecenterFrames = 0;
   private hasDomOverlay = false;
 
@@ -498,7 +501,30 @@ export class GameEngine {
   }
 
   public getPauseMenuItems(): PauseMenu3DItem[] {
-    const items: PauseMenu3DItem[] = [
+    if (this.xrActive) {
+      return [
+        { id: 'resume', label: 'RESUME' },
+        { id: 'rematch', label: 'RESTART MATCH' },
+        { id: 'arena', label: 'ARENA', value: ARENA_THEMES[this.arenaTheme].shortName.toUpperCase() },
+        { id: 'place', label: 'PLACE & SCALE' },
+        { id: 'inputs', label: 'HUD INPUTS', value: this.hudInputTelemetryEnabled ? 'ON' : 'OFF' },
+        { id: 'menu', label: 'MAIN MENU' },
+      ];
+    }
+
+    if (this.arSupported) {
+      return [
+        { id: 'resume-ar', label: 'RESUME IN AR' },
+        { id: 'resume', label: 'RESUME (2D)' },
+        { id: 'rematch', label: 'RESTART MATCH' },
+        { id: 'arena', label: 'ARENA', value: ARENA_THEMES[this.arenaTheme].shortName.toUpperCase() },
+        { id: 'place', label: 'PLACE & SCALE' },
+        { id: 'tester', label: 'CONTROLLER TEST' },
+        { id: 'menu', label: 'MAIN MENU' },
+      ];
+    }
+
+    return [
       { id: 'resume', label: 'RESUME' },
       { id: 'rematch', label: 'RESTART MATCH' },
       { id: 'arena', label: 'ARENA', value: ARENA_THEMES[this.arenaTheme].shortName.toUpperCase() },
@@ -506,13 +532,13 @@ export class GameEngine {
       { id: 'tester', label: 'CONTROLLER TEST' },
       { id: 'menu', label: 'MAIN MENU' },
     ];
-    return items;
   }
 
   public setPauseMenuOpen(open: boolean): void {
     if (open && (this.phase === 'title' || this.perkDraftActive)) return;
     this.pauseMenuOpen = open;
     this.pauseMenuIndex = 0;
+    this.inputManager.consumeBuffers();
     if (open) {
       this.ensureAudioUnlocked();
       this.audio.play('uiConfirm', 'arena', 0.45);
@@ -531,6 +557,9 @@ export class GameEngine {
     this.ensureAudioUnlocked();
     this.audio.play('uiConfirm', 'arena', 0.52);
     switch (id) {
+      case 'resume-ar':
+        this.callbacks.onRequestEnterAR?.();
+        break;
       case 'resume':
         this.setPauseMenuOpen(false);
         break;
@@ -546,13 +575,25 @@ export class GameEngine {
         this.setPauseMenuOpen(false);
         this.togglePlacementMode();
         break;
+      case 'inputs':
+        this.setHudInputTelemetry(!this.hudInputTelemetryEnabled);
+        this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
+        break;
       case 'tester':
-        this.setPauseMenuOpen(false);
-        this.setControllerTesterOpen(true);
+        if (this.xrActive) {
+          this.setHudInputTelemetry(!this.hudInputTelemetryEnabled);
+          this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
+        } else {
+          this.setPauseMenuOpen(false);
+          this.setControllerTesterOpen(true);
+        }
         break;
       case 'menu':
         this.setPauseMenuOpen(false);
         this.returnToMenu();
+        if (this.xrActive) {
+          void this.exitAR();
+        }
         break;
     }
   }
@@ -788,10 +829,25 @@ export class GameEngine {
   }
 
   public async checkXRSupport(): Promise<boolean> {
-    if (!navigator.xr) return false;
+    if (!navigator.xr) {
+      if (this.arSupported) {
+        this.arSupported = false;
+        this.emitSnapshot();
+      }
+      return false;
+    }
     try {
-      return await navigator.xr.isSessionSupported('immersive-ar');
+      const supported = await navigator.xr.isSessionSupported('immersive-ar');
+      if (supported !== this.arSupported) {
+        this.arSupported = supported;
+        this.emitSnapshot();
+      }
+      return supported;
     } catch {
+      if (this.arSupported) {
+        this.arSupported = false;
+        this.emitSnapshot();
+      }
       return false;
     }
   }
@@ -799,6 +855,18 @@ export class GameEngine {
   public async enterAR(domOverlayRoot?: HTMLElement): Promise<boolean> {
     if (!navigator.xr) return false;
     this.ensureAudioUnlocked();
+
+    if (this.xrSession) {
+      this.controllerTesterOpen = false;
+      this.placement.cancelPlacement();
+      if (this.pauseMenuOpen) {
+        this.setPauseMenuOpen(false);
+      } else {
+        this.inputManager.consumeBuffers();
+        this.emitSnapshot();
+      }
+      return true;
+    }
 
     let session: XRSession | null = null;
     let overlaySupported = false;
@@ -840,6 +908,21 @@ export class GameEngine {
     session.addEventListener('end', () => {
       this.handleXRSessionEnd();
     });
+    session.addEventListener('visibilitychange', () => {
+      if (session.visibilityState === 'visible-blurred' || session.visibilityState === 'hidden') {
+        if (
+          (this.phase === 'fighting' || this.phase === 'round_intro') &&
+          !this.pauseMenuOpen &&
+          !this.perkDraftActive
+        ) {
+          this.setPauseMenuOpen(true);
+          this.inputManager.consumeBuffers();
+        }
+      } else if (session.visibilityState === 'visible' && this.pauseMenuOpen) {
+        this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
+        this.emitSnapshot();
+      }
+    });
     session.addEventListener('selectstart', (ev) => {
       const gp = ev.inputSource?.gamepad;
       this.inputManager.notifyXRSelectStart(Boolean(gp && gp.buttons.length > 0));
@@ -854,12 +937,17 @@ export class GameEngine {
     });
 
     await this.renderer.xr.setSession(session);
+    this.controllerTesterOpen = false;
+    this.placement.cancelPlacement();
     void this.placement.onXRSessionStart(session);
     this.callbacks.onXRSessionChange?.(true, overlaySupported);
 
     if (this.phase === 'title') {
       this.startMatch();
+    } else if (this.pauseMenuOpen) {
+      this.setPauseMenuOpen(false);
     }
+    this.inputManager.consumeBuffers();
     this.emitSnapshot();
     return true;
   }
@@ -888,6 +976,16 @@ export class GameEngine {
     this.controls.target.set(0, ARENA_DEFAULT_HEIGHT + 0.09, -ARENA_DEFAULT_DISTANCE);
     this.controls.enabled = true;
     this.controls.update();
+
+    if (
+      (this.phase === 'fighting' || this.phase === 'round_intro') &&
+      !this.perkDraftActive
+    ) {
+      this.pauseMenuOpen = true;
+      this.pauseMenuIndex = 0;
+      this.inputManager.consumeBuffers();
+      this.holoMenu.showPause(this.getPauseMenuItems(), 0, 'AR SESSION PAUSED');
+    }
 
     this.callbacks.onXRSessionChange?.(false, false);
     this.emitSnapshot();
@@ -1134,6 +1232,7 @@ export class GameEngine {
       placementActive: pStatus.active,
       placementHitLocked: pStatus.hasValidHit,
       xrActive: this.xrActive,
+      arSupported: this.arSupported,
       muted: this.audio.isMuted(),
       musicMuted: this.music.isMuted(),
       gamepadConnected: gp.connected,

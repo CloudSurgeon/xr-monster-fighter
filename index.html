@@ -29,12 +29,14 @@
     <!-- Optional WebXR DOM overlay container -->
     <div id="xr-overlay" class="xr-overlay" hidden>
       <div class="xr-overlay-bar">
+        <button id="xr-pause-btn" class="hud-btn hud-btn-ghost" type="button">Pause</button>
         <button id="xr-place-btn" class="hud-btn hud-btn-ghost" type="button">Place</button>
         <button id="xr-scale-btn" class="hud-btn hud-btn-ghost" type="button">Scale +</button>
         <button id="xr-inputs-btn" class="hud-btn hud-btn-ghost" type="button">Inputs</button>
         <button id="xr-recenter-btn" class="hud-btn hud-btn-ghost" type="button">Recenter</button>
         <button id="xr-exit-btn" class="hud-btn hud-btn-danger" type="button">Exit AR</button>
       </div>
+      <div id="xr-pause-dock" class="xr-pause-dock" hidden aria-label="AR Pause Actions"></div>
     </div>
 
     <!-- Desktop / Pre-XR UI Shell -->

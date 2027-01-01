@@ -141,12 +141,16 @@ export class HolographicMenu3D {
     ctx.fillText(this.pauseTitle, w / 2, 74);
     ctx.shadowBlur = 0;
 
-    // Items
-    const startY = 132;
-    const rowH = 50;
-    const gap = 8;
+    // Items (dynamic spacing so 6–7 items fit cleanly above the footer hint)
+    const count = Math.max(1, this.pauseItems.length);
+    const startY = 114;
+    const gap = count >= 7 ? 6 : 8;
+    const availH = h - 72 - startY;
+    const rowH = Math.min(48, Math.floor((availH - (count - 1) * gap) / count));
     const boxW = w - 440;
     const boxX = 220;
+    const selectedFontSize = count >= 7 ? 19 : 22;
+    const normalFontSize = count >= 7 ? 17 : 20;
 
     for (let i = 0; i < this.pauseItems.length; i += 1) {
       const item = this.pauseItems[i];
@@ -162,8 +166,8 @@ export class HolographicMenu3D {
 
       ctx.textAlign = item.value ? 'left' : 'center';
       ctx.font = selected
-        ? '800 22px "Orbitron", "Segoe UI", sans-serif'
-        : '700 20px "Orbitron", "Segoe UI", sans-serif';
+        ? `800 ${selectedFontSize}px "Orbitron", "Segoe UI", sans-serif`
+        : `700 ${normalFontSize}px "Orbitron", "Segoe UI", sans-serif`;
       ctx.fillStyle = '#ffffff';
       const labelText = selected ? `▸ ${item.label}` : item.label;
       ctx.fillText(labelText, item.value ? boxX + 26 : w / 2, y + rowH / 2 + 1);

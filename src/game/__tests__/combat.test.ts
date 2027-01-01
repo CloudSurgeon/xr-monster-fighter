@@ -38,6 +38,7 @@ import {
   createHexArmorGeo,
   createSculptedTorsoGeo,
 } from '../../entities/SculptedParts';
+import { HolographicMenu3D } from '../../ui/HolographicMenu3D';
 
 describe('Gamepad radial deadzone', () => {
   it('zeroes inputs strictly below 0.15 deadzone', () => {
@@ -1205,5 +1206,188 @@ describe('Graphics overhaul & AssetPipeline', () => {
     pipeline.dispose();
   });
 });
+
+describe('AR pause & resume flow', () => {
+  it('maps Android HID GamepadStart (keyCode 108) to pausePressed & startTapped without restarting', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    (globalThis as { window?: unknown }).window = {
+      isSecureContext: true,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [],
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    try {
+      for (const cb of listeners.get('keydown') ?? []) {
+        cb({
+          key: 'Unidentified',
+          code: '',
+          keyCode: 108,
+          repeat: false,
+          target: null,
+          preventDefault: () => undefined,
+        });
+      }
+      const res = manager.poll(0.016, identity, identity, false, false);
+      expect(res.pausePressed).toBe(true);
+      expect(res.startTapped).toBe(true);
+      expect(res.restartRequested).toBe(false);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+  });
+
+  it('toggles pausePressed & startTapped on standard gamepad Start tap and clears buffered attacks on consumeBuffers()', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let startDown = false;
+    let lightDown = false;
+    let dashDown = false;
+    const makePad = (): Gamepad =>
+      ({
+        index: 0,
+        id: 'Xbox Wireless Controller',
+        mapping: 'standard',
+        connected: true,
+        timestamp: 300,
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 16 }, (_, i) => {
+          const pressed = (i === 0 && lightDown) || (i === 1 && dashDown) || (i === 9 && startDown);
+          return { pressed, touched: pressed, value: pressed ? 1 : 0 };
+        }),
+        vibrationActuator: undefined,
+      }) as unknown as Gamepad;
+
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [makePad()],
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+
+    try {
+      // Press & release Start (button 9)
+      startDown = true;
+      manager.poll(0.016, identity, identity, false, false);
+      startDown = false;
+      const tapRes = manager.poll(0.016, identity, identity, false, false);
+      expect(tapRes.startTapped).toBe(true);
+      expect(tapRes.pausePressed).toBe(true);
+      expect(tapRes.restartRequested).toBe(false);
+
+      // Buffer light & dash, then consumeBuffers() (called on pause/unpause)
+      lightDown = true;
+      dashDown = true;
+      const buffered = manager.poll(0.016, identity, identity, false, false);
+      expect(buffered.fighterInput.lightPressed).toBe(true);
+      expect(buffered.fighterInput.dashPressed).toBe(true);
+
+      lightDown = false;
+      dashDown = false;
+      manager.consumeBuffers();
+      const afterResume = manager.poll(0.016, identity, identity, false, false);
+      expect(afterResume.fighterInput.lightPressed).toBe(false);
+      expect(afterResume.fighterInput.dashPressed).toBe(false);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('renders HolographicMenu3D pause menu cleanly with both 6 and 7 items', () => {
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        clearRect: () => undefined,
+        fillRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        quadraticCurveTo: () => undefined,
+        closePath: () => undefined,
+        fill: () => undefined,
+        stroke: () => undefined,
+        fillText: () => undefined,
+      }),
+    };
+    (globalThis as { document?: unknown }).document = {
+      createElement: () => fakeCanvas,
+    };
+
+    try {
+      const menu = new HolographicMenu3D();
+      menu.showPause(
+        [
+          { id: 'resume', label: 'RESUME' },
+          { id: 'rematch', label: 'RESTART MATCH' },
+          { id: 'arena', label: 'ARENA', value: 'AURA DECK' },
+          { id: 'place', label: 'PLACE & SCALE' },
+          { id: 'inputs', label: 'HUD INPUTS', value: 'ON' },
+          { id: 'menu', label: 'MAIN MENU' },
+        ],
+        0,
+      );
+      expect(menu.mesh.visible).toBe(true);
+
+      menu.showPause(
+        [
+          { id: 'resume-ar', label: 'RESUME IN AR' },
+          { id: 'resume', label: 'RESUME (2D)' },
+          { id: 'rematch', label: 'RESTART MATCH' },
+          { id: 'arena', label: 'ARENA', value: 'AURA DECK' },
+          { id: 'place', label: 'PLACE & SCALE' },
+          { id: 'tester', label: 'CONTROLLER TEST' },
+          { id: 'menu', label: 'MAIN MENU' },
+        ],
+        0,
+        'AR SESSION PAUSED',
+      );
+      expect(menu.mesh.visible).toBe(true);
+      menu.hide();
+      expect(menu.mesh.visible).toBe(false);
+      menu.dispose();
+    } finally {
+      if (origDoc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = origDoc;
+      }
+    }
+  });
+});
+
 
 
