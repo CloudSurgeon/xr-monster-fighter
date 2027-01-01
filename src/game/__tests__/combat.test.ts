@@ -1091,6 +1091,8 @@ describe('Graphics overhaul & AssetPipeline', () => {
       portraits: {},
       models: {},
       textures: {},
+      arenas: {},
+      perks: {},
       audio: {},
     });
 
@@ -1106,8 +1108,20 @@ describe('Graphics overhaul & AssetPipeline', () => {
       },
       textures: {
         arenaHex: '/assets/textures/hex.png',
+        arenaStorm: '/assets/textures/storm.jpeg',
         arenaMagma: '   ',
+        arenaPrism: '/assets/textures/prism.jpeg',
         bogusTex: '/assets/textures/x.png',
+      },
+      arenas: {
+        'cyber-deck': '/assets/arenas/cyber-deck.jpeg',
+        'prism-nexus': ' /assets/arenas/prism-nexus.jpeg ',
+        badArena: '/assets/arenas/bad.jpeg',
+      },
+      perks: {
+        'chain-lightning': '/assets/perks/chain-lightning.jpeg',
+        'titan-plating': '',
+        badPerk: '/assets/perks/bad.jpeg',
       },
       audio: {
         fight: '/assets/audio/fight.mp3',
@@ -1118,7 +1132,18 @@ describe('Graphics overhaul & AssetPipeline', () => {
 
     expect(parsed.portraits).toEqual({ 'volt-lynx': '/assets/portraits/volt.png' });
     expect(parsed.models).toEqual({ 'magma-rex': '/assets/models/magma.glb' });
-    expect(parsed.textures).toEqual({ arenaHex: '/assets/textures/hex.png' });
+    expect(parsed.textures).toEqual({
+      arenaHex: '/assets/textures/hex.png',
+      arenaStorm: '/assets/textures/storm.jpeg',
+      arenaPrism: '/assets/textures/prism.jpeg',
+    });
+    expect(parsed.arenas).toEqual({
+      'cyber-deck': '/assets/arenas/cyber-deck.jpeg',
+      'prism-nexus': '/assets/arenas/prism-nexus.jpeg',
+    });
+    expect(parsed.perks).toEqual({
+      'chain-lightning': '/assets/perks/chain-lightning.jpeg',
+    });
     expect(parsed.audio).toEqual({
       fight: '/assets/audio/fight.mp3',
       bossIntro: '/assets/audio/boss.wav',
@@ -1174,6 +1199,8 @@ describe('Graphics overhaul & AssetPipeline', () => {
     expect(pipeline.hasCustomAssets()).toBe(false);
     expect(pipeline.getModel('volt-lynx')).toBeNull();
     expect(pipeline.getTexture('arenaHex')).toBeNull();
+    expect(pipeline.getArenaThumbUrl('cyber-deck')).toBeNull();
+    expect(pipeline.getPerkIconUrl('chain-lightning')).toBeNull();
     expect(pipeline.getAudioUrls()).toEqual({});
     pipeline.dispose();
   });

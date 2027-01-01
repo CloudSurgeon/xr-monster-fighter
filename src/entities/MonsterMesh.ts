@@ -1166,23 +1166,34 @@ export class MonsterRig {
       }
     });
 
-    // Attach lightweight weapon trail markers to custom GLB hand bones if present
-    const handL = cloned.getObjectByName('Hand_L');
+    // Attach lightweight weapon trail markers to custom GLB hand/claw bones if present
+    const findBone = (names: readonly string[]): THREE.Object3D | null => {
+      for (const name of names) {
+        const found = cloned.getObjectByName(name);
+        if (found) return found;
+      }
+      return null;
+    };
+    const safeScale = scaleFactor > 1e-4 ? scaleFactor : 1;
+    const trailBaseY = 0.0067 / safeScale;
+    const trailTipY = 0.06 / safeScale;
+
+    const handL = findBone(['Hand_L', 'Claw.L', 'Claw_L', 'Hand.L']);
     if (handL) {
       const baseL = new THREE.Object3D();
-      baseL.position.set(0, 0.04, 0);
+      baseL.position.set(0, trailBaseY, 0);
       const tipL = new THREE.Object3D();
-      tipL.position.set(0, 0.36, 0);
+      tipL.position.set(0, trailTipY, 0);
       handL.add(baseL, tipL);
       this.customLeftWeaponBase = baseL;
       this.customLeftWeaponTip = tipL;
     }
-    const handR = cloned.getObjectByName('Hand_R');
+    const handR = findBone(['Hand_R', 'Claw.R', 'Claw_R', 'Hand.R']);
     if (handR) {
       const baseR = new THREE.Object3D();
-      baseR.position.set(0, 0.04, 0);
+      baseR.position.set(0, trailBaseY, 0);
       const tipR = new THREE.Object3D();
-      tipR.position.set(0, 0.36, 0);
+      tipR.position.set(0, trailTipY, 0);
       handR.add(baseR, tipR);
       this.customRightWeaponBase = baseR;
       this.customRightWeaponTip = tipR;

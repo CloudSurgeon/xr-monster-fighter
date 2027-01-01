@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ALL_MONSTER_LIST, MONSTER_ROSTER } from '../game/roster';
 import type { MonsterKey } from '../game/roster';
+import type { ArenaThemeKey } from '../game/arenas';
+import type { SurvivalPerkKey } from '../game/progression';
 
 export type AnnouncerCueKey =
   | 'round1'
@@ -16,12 +18,20 @@ export type AnnouncerCueKey =
   | 'victory'
   | 'bossIntro';
 
-export type CustomTextureKey = 'arenaHex' | 'arenaMagma' | 'slashArc' | 'impactCrack';
+export type CustomTextureKey =
+  | 'arenaHex'
+  | 'arenaStorm'
+  | 'arenaMagma'
+  | 'arenaPrism'
+  | 'slashArc'
+  | 'impactCrack';
 
 export interface AssetManifest {
   portraits: Partial<Record<MonsterKey, string>>;
   models: Partial<Record<MonsterKey, string>>;
   textures: Partial<Record<CustomTextureKey, string>>;
+  arenas: Partial<Record<ArenaThemeKey, string>>;
+  perks: Partial<Record<SurvivalPerkKey, string>>;
   audio: Partial<Record<AnnouncerCueKey, string>>;
 }
 
@@ -40,9 +50,27 @@ const MONSTER_KEYS: readonly MonsterKey[] = [
 
 const TEXTURE_KEYS: readonly CustomTextureKey[] = [
   'arenaHex',
+  'arenaStorm',
   'arenaMagma',
+  'arenaPrism',
   'slashArc',
   'impactCrack',
+];
+
+const ARENA_KEYS: readonly ArenaThemeKey[] = [
+  'cyber-deck',
+  'storm-deck',
+  'magma-caldera',
+  'prism-nexus',
+];
+
+const PERK_KEYS: readonly SurvivalPerkKey[] = [
+  'chain-lightning',
+  'wide-parry',
+  'vampiric-special',
+  'double-dash',
+  'glass-cannon',
+  'titan-plating',
 ];
 
 const AUDIO_KEYS: readonly AnnouncerCueKey[] = [
@@ -64,6 +92,8 @@ export function normalizeManifest(raw: unknown): AssetManifest {
     portraits: {},
     models: {},
     textures: {},
+    arenas: {},
+    perks: {},
     audio: {},
   };
 
@@ -88,6 +118,8 @@ export function normalizeManifest(raw: unknown): AssetManifest {
   copySection(obj.portraits, MONSTER_KEYS, result.portraits);
   copySection(obj.models, MONSTER_KEYS, result.models);
   copySection(obj.textures, TEXTURE_KEYS, result.textures);
+  copySection(obj.arenas, ARENA_KEYS, result.arenas);
+  copySection(obj.perks, PERK_KEYS, result.perks);
   copySection(obj.audio, AUDIO_KEYS, result.audio);
   return result;
 }
@@ -373,6 +405,9 @@ export class AssetPipeline {
   private readonly portraitUrls = new Map<MonsterKey, string>();
   private readonly models = new Map<MonsterKey, LoadedModelAsset>();
   private readonly textures = new Map<CustomTextureKey, THREE.Texture>();
+  private readonly arenaThumbUrls = new Map<ArenaThemeKey, string>();
+  private readonly perkIcons = new Map<SurvivalPerkKey, CanvasImageSource>();
+  private readonly perkIconUrls = new Map<SurvivalPerkKey, string>();
   private audioUrls: Partial<Record<AnnouncerCueKey, string>> = {};
   private customCount = 0;
   private readonly listeners = new Set<() => void>();
@@ -419,6 +454,18 @@ export class AssetPipeline {
 
   public getTexture(key: CustomTextureKey): THREE.Texture | null {
     return this.textures.get(key) ?? null;
+  }
+
+  public getArenaThumbUrl(key: ArenaThemeKey): string | null {
+    return this.arenaThumbUrls.get(key) ?? null;
+  }
+
+  public getPerkIconSource(key: SurvivalPerkKey): CanvasImageSource | null {
+    return this.perkIcons.get(key) ?? null;
+  }
+
+  public getPerkIconUrl(key: SurvivalPerkKey): string | null {
+    return this.perkIconUrls.get(key) ?? null;
   }
 
   public getAudioUrls(): Partial<Record<AnnouncerCueKey, string>> {
@@ -509,7 +556,12 @@ export class AssetPipeline {
             .loadAsync(texUrl)
             .then((tex) => {
               tex.colorSpace = THREE.SRGBColorSpace;
-              if (key === 'arenaHex' || key === 'arenaMagma') {
+              if (
+                key === 'arenaHex' ||
+                key === 'arenaStorm' ||
+                key === 'arenaMagma' ||
+                key === 'arenaPrism'
+              ) {
                 tex.wrapS = THREE.RepeatWrapping;
                 tex.wrapT = THREE.RepeatWrapping;
               }
@@ -523,6 +575,47 @@ export class AssetPipeline {
             }),
         );
       }
+    }
+
+    // Custom arena selector thumbnails
+    for (const key of ARENA_KEYS) {
+      const src = manifest.arenas[key];
+      if (!src || typeof Image === 'undefined') continue;
+      tasks.push(
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            this.arenaThumbUrls.set(key, src);
+            this.customCount += 1;
+            this.notify();
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = src;
+        }),
+      );
+    }
+
+    // Custom survival perk icons
+    for (const key of PERK_KEYS) {
+      const src = manifest.perks[key];
+      if (!src || typeof Image === 'undefined') continue;
+      tasks.push(
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            this.perkIcons.set(key, img);
+            this.perkIconUrls.set(key, src);
+            this.customCount += 1;
+            this.notify();
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = src;
+        }),
+      );
     }
 
     await Promise.all(tasks);

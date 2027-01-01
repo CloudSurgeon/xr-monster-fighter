@@ -306,6 +306,7 @@ export class GameEngine {
 
     this.floatingHud = new FloatingHud();
     this.floatingHud.setPortraitResolver((key) => this.assets.getPortraitSource(key));
+    this.holoMenu.setPerkIconResolver((key) => this.assets.getPerkIconSource(key));
     this.arena.group.add(this.floatingHud.mesh);
     this.arena.group.add(this.holoMenu.mesh);
 
@@ -353,18 +354,28 @@ export class GameEngine {
     });
   }
 
+  private getFloorTextureForTheme(key: ArenaThemeKey): THREE.Texture | null {
+    switch (key) {
+      case 'storm-deck':
+        return this.assets.getTexture('arenaStorm') ?? this.assets.getTexture('arenaHex');
+      case 'magma-caldera':
+        return this.assets.getTexture('arenaMagma') ?? this.assets.getTexture('arenaHex');
+      case 'prism-nexus':
+        return this.assets.getTexture('arenaPrism') ?? this.assets.getTexture('arenaHex');
+      default:
+        return this.assets.getTexture('arenaHex');
+    }
+  }
+
   private applyLoadedAssets(): void {
     this.floatingHud.invalidate();
+    this.holoMenu.invalidate();
     const pModel = this.assets.getModel(this.playerMonsterKey);
     if (pModel) this.playerRig.attachCustomModel(pModel);
     const aModel = this.assets.getModel(this.aiMonsterKey);
     if (aModel) this.aiRig.attachCustomModel(aModel);
 
-    const floorTex =
-      this.arenaTheme === 'magma-caldera'
-        ? this.assets.getTexture('arenaMagma') ?? this.assets.getTexture('arenaHex')
-        : this.assets.getTexture('arenaHex');
-    this.arena.setCustomFloorTexture(floorTex);
+    this.arena.setCustomFloorTexture(this.getFloorTextureForTheme(this.arenaTheme));
     this.arena.setCustomCrackTexture(this.assets.getTexture('impactCrack'));
     this.vfx.setCustomSlashTexture(this.assets.getTexture('slashArc'));
 
@@ -454,11 +465,7 @@ export class GameEngine {
     this.ensureAudioUnlocked();
     this.arenaTheme = key;
     this.arena.setTheme(key);
-    const floorTex =
-      key === 'magma-caldera'
-        ? this.assets.getTexture('arenaMagma') ?? this.assets.getTexture('arenaHex')
-        : this.assets.getTexture('arenaHex');
-    this.arena.setCustomFloorTexture(floorTex);
+    this.arena.setCustomFloorTexture(this.getFloorTextureForTheme(key));
     this.arena.triggerCalibrationPulse();
     this.audio.play('uiMove', 'arena', 0.55);
     this.emitSnapshot();

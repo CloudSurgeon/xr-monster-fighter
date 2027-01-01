@@ -102,6 +102,9 @@ const p2FighterLabel = getEl<HTMLSpanElement>('p2-fighter-label');
 const portraitImgs = Array.from(
   document.querySelectorAll<HTMLImageElement>('img.chip-portrait[data-portrait]'),
 );
+const arenaThumbImgs = Array.from(
+  document.querySelectorAll<HTMLImageElement>('img.arena-thumb[data-arena-thumb]'),
+);
 const vsSplash = getEl<HTMLDivElement>('vs-splash');
 const vsP1Card = getEl<HTMLDivElement>('vs-p1-card');
 const vsP1Img = getEl<HTMLImageElement>('vs-p1-img');
@@ -228,6 +231,17 @@ function refreshPortraitAvatars(): void {
   const p2Url = engine.assets.getPortraitUrl(p2Key);
   if (p2Url && p2ChipPortrait.src !== p2Url) {
     p2ChipPortrait.src = p2Url;
+  }
+  for (const img of arenaThumbImgs) {
+    const key = img.dataset.arenaThumb as ArenaThemeKey | undefined;
+    if (!key) continue;
+    const url = engine.assets.getArenaThumbUrl(key);
+    if (url) {
+      if (img.src !== url) img.src = url;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+    }
   }
 }
 
@@ -390,7 +404,7 @@ function syncUI(snap: HudSnapshot): void {
 
   // Desktop Survival Perk Draft Mirror Dock
   if (snap.perkDraftActive && !snap.xrActive) {
-    const sig = `${snap.perkDraftIndex}|${snap.perkDraftChoices.map((p) => p.key).join(',')}`;
+    const sig = `${snap.perkDraftIndex}|${snap.perkDraftChoices.map((p) => `${p.key}:${engine.assets.getPerkIconUrl(p.key) ? 1 : 0}`).join(',')}`;
     if (sig !== lastPerkSig) {
       lastPerkSig = sig;
       perkDraftDock.innerHTML = '';
@@ -399,7 +413,11 @@ function syncUI(snap: HudSnapshot): void {
         btn.type = 'button';
         btn.className = `perk-card-btn${idx === snap.perkDraftIndex ? ' selected' : ''}`;
         btn.style.setProperty('--perk-accent', perk.accentCss);
-        btn.innerHTML = `<span class="perk-key">${idx + 1}</span><span class="perk-glyph">${perk.glyph}</span><span class="perk-name">${perk.name}</span><span class="perk-desc">${perk.description}</span>`;
+        const iconUrl = engine.assets.getPerkIconUrl(perk.key);
+        const visual = iconUrl
+          ? `<img class="perk-icon" src="${iconUrl}" alt="" />`
+          : `<span class="perk-glyph">${perk.glyph}</span>`;
+        btn.innerHTML = `<span class="perk-key">${idx + 1}</span>${visual}<span class="perk-name">${perk.name}</span><span class="perk-desc">${perk.description}</span>`;
         btn.addEventListener('click', () => {
           btn.blur();
           engine.selectSurvivalPerk(idx);

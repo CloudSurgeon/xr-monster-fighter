@@ -1,8 +1,51 @@
 {
-  "portraits": {},
-  "models": {
-    "zephyr-mantis": "/assets/models/zephyr-mantis.glb"
+  "portraits": {
+    "volt-lynx": "/assets/portraits/volt-lynx.jpg",
+    "magma-rex": "/assets/portraits/magma-rex.jpg",
+    "aegis-golem": "/assets/portraits/aegis-golem.jpg",
+    "zephyr-mantis": "/assets/portraits/zephyr-mantis.jpg",
+    "chrono-titan": "/assets/portraits/chrono-titan.jpg"
   },
-  "textures": {},
-  "audio": {}
+  "models": {
+    "volt-lynx": "/assets/models/volt-lynx.glb",
+    "zephyr-mantis": "/assets/models/zephyr-mantis.glb",
+    "chrono-titan": "/assets/models/chrono-titan.glb",
+    "aegis-golem": "/assets/models/aegis-golem.glb",
+    "magma-rex": "/assets/models/magma-rex.glb"
+  },
+  "textures": {
+    "arenaHex": "/assets/textures/arena-hex.jpg",
+    "arenaStorm": "/assets/textures/arena-storm.jpeg",
+    "arenaMagma": "/assets/textures/arena-magma.jpg",
+    "arenaPrism": "/assets/textures/arena-prism.jpeg",
+    "slashArc": "/assets/textures/slash-arc.jpg",
+    "impactCrack": "/assets/textures/impact-crack.jpg"
+  },
+  "arenas": {
+    "cyber-deck": "/assets/arenas/cyber-deck.jpeg",
+    "storm-deck": "/assets/arenas/storm-deck.jpeg",
+    "magma-caldera": "/assets/arenas/magma-caldera.jpeg",
+    "prism-nexus": "/assets/arenas/prism-nexus.jpeg"
+  },
+  "perks": {
+    "chain-lightning": "/assets/perks/chain-lightning.jpeg",
+    "wide-parry": "/assets/perks/wide-parry.jpeg",
+    "vampiric-special": "/assets/perks/vampiric-special.jpeg",
+    "double-dash": "/assets/perks/double-dash.jpeg",
+    "glass-cannon": "/assets/perks/glass-cannon.jpeg",
+    "titan-plating": "/assets/perks/titan-plating.jpeg"
+  },
+  "audio": {
+    "round1": "/assets/audio/round1.mp3",
+    "round2": "/assets/audio/round2.mp3",
+    "finalRound": "/assets/audio/final-round.mp3",
+    "fight": "/assets/audio/fight.mp3",
+    "parry": "/assets/audio/parry.mp3",
+    "guardBreak": "/assets/audio/guard-break.mp3",
+    "clash": "/assets/audio/clash.mp3",
+    "overdrive": "/assets/audio/overdrive.mp3",
+    "ko": "/assets/audio/ko.mp3",
+    "victory": "/assets/audio/victory.mp3",
+    "bossIntro": "/assets/audio/boss-intro.mp3"
+  }
 }

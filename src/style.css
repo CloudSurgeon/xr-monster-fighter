@@ -1247,8 +1247,11 @@ button.dev-pill:hover {
 }
 
 .arena-chip {
-  height: 26px;
-  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 6px;
   border-radius: 6px;
   background: var(--surface);
   backdrop-filter: blur(10px);
@@ -1259,6 +1262,21 @@ button.dev-pill:hover {
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.arena-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1.5px solid var(--chip-accent, var(--cyan));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--chip-accent, #00f5ff) 60%, transparent);
+  background: #000000;
+  flex-shrink: 0;
+}
+
+.arena-thumb[hidden] {
+  display: none;
 }
 
 .arena-chip:hover {
@@ -1374,6 +1392,16 @@ button.dev-pill:hover {
   font-family: var(--font-display);
   font-size: 0.68rem;
   font-weight: 800;
+}
+
+.perk-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1.5px solid var(--perk-accent, var(--cyan));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--perk-accent, #00f5ff) 55%, transparent);
+  background: #000000;
 }
 
 .perk-glyph {

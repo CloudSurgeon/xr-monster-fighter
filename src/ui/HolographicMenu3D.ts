@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SurvivalPerkDef } from '../game/progression';
+import type { SurvivalPerkDef, SurvivalPerkKey } from '../game/progression';
 
 export interface PauseMenu3DItem {
   readonly id: string;
@@ -13,6 +13,7 @@ export class HolographicMenu3D {
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly texture: THREE.CanvasTexture;
   private readonly mat: THREE.MeshBasicMaterial;
+  private perkIconResolver: ((key: SurvivalPerkKey) => CanvasImageSource | null) | null = null;
   private elapsed = 0;
 
   private mode: 'hidden' | 'pause' | 'perks' = 'hidden';
@@ -46,6 +47,20 @@ export class HolographicMenu3D {
     this.mesh.position.set(0, 0.36, 0.14);
     this.mesh.renderOrder = 20;
     this.mesh.visible = false;
+  }
+
+  public setPerkIconResolver(resolver: (key: SurvivalPerkKey) => CanvasImageSource | null): void {
+    this.perkIconResolver = resolver;
+    this.lastSig = '';
+  }
+
+  public invalidate(): void {
+    this.lastSig = '';
+    if (this.mode === 'perks') {
+      this.renderPerks();
+    } else if (this.mode === 'pause') {
+      this.renderPause();
+    }
   }
 
   public hide(): void {
@@ -221,13 +236,31 @@ export class HolographicMenu3D {
       ctx.font = '900 17px "Orbitron", "Segoe UI", sans-serif';
       ctx.fillText(`${i + 1}`, x + cardW / 2, cardY + 33);
 
-      // Glyph
-      ctx.font = '800 56px "Segoe UI Symbol", "Orbitron", sans-serif';
-      ctx.shadowColor = perk.accentCss;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(perk.glyph, x + cardW / 2, cardY + 106);
-      ctx.shadowBlur = 0;
+      // Perk Icon (custom image when loaded, Unicode glyph fallback)
+      const iconSrc = this.perkIconResolver?.(perk.key) ?? null;
+      if (iconSrc) {
+        const iconSize = 84;
+        const iconX = x + cardW / 2 - iconSize / 2;
+        const iconY = cardY + 60;
+        ctx.save();
+        this.roundRect(ctx, iconX, iconY, iconSize, iconSize, 14);
+        ctx.fillStyle = '#000000';
+        ctx.fill();
+        ctx.clip();
+        ctx.drawImage(iconSrc, iconX, iconY, iconSize, iconSize);
+        ctx.restore();
+        ctx.strokeStyle = perk.accentCss;
+        ctx.lineWidth = 2.5;
+        this.roundRect(ctx, iconX, iconY, iconSize, iconSize, 14);
+        ctx.stroke();
+      } else {
+        ctx.font = '800 56px "Segoe UI Symbol", "Orbitron", sans-serif';
+        ctx.shadowColor = perk.accentCss;
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(perk.glyph, x + cardW / 2, cardY + 106);
+        ctx.shadowBlur = 0;
+      }
 
       // Title
       ctx.font = '800 22px "Orbitron", "Segoe UI", sans-serif';
