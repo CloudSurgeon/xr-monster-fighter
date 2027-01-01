@@ -582,6 +582,7 @@ export interface GamepadDiagnosticsSnapshot {
   buttons: GamepadButtonReading[];
   decodedDpad: { up: boolean; down: boolean; left: boolean; right: boolean };
   activeKeys: string[];
+  activeAndroidActions?: string[];
 }
 
 export interface HudInputTelemetry {

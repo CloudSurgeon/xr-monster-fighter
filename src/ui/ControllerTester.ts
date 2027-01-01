@@ -492,7 +492,10 @@ export class ControllerTester {
 
     // Update clickable multi-slot device selector pills
     const devSummary = `${diag.pinnedDeviceKey ?? 'auto'}|${diag.devices
-      .map((d) => `${d.active ? '*' : ''}${d.pinned ? '!' : ''}${d.key}:${d.id.slice(0, 14)}`)
+      .map(
+        (d) =>
+          `${d.active ? '*' : ''}${d.pinned ? '!' : ''}${d.key}:${d.axesCount}a/${d.buttonsCount}b:${d.id.slice(0, 14)}`,
+      )
       .join('|')}`;
     if (this.devicesRow.dataset.sig !== devSummary) {
       this.devicesRow.dataset.sig = devSummary;
@@ -516,7 +519,7 @@ export class ControllerTester {
           pill.className = `dev-pill${d.active ? ' active' : ''}${d.pinned ? ' pinned' : ''}`;
           const srcPrefix = d.source === 'xr' ? 'XR' : 'BT';
           const shortId = d.id.replace(/\(.*\)/g, '').trim().slice(0, 22);
-          pill.textContent = `${srcPrefix} Slot ${d.index}: ${shortId} (${d.mapping})`;
+          pill.textContent = `${srcPrefix} Slot ${d.index}: ${shortId} (${d.axesCount}a/${d.buttonsCount}b · ${d.mapping})`;
           pill.title = `Click to pin ${d.id}`;
           pill.addEventListener('click', () => {
             pill.blur();
@@ -581,7 +584,8 @@ export class ControllerTester {
       this.pushLog(`Rebound ${def?.role ?? action} → B${capturedBtn}`);
     }
 
-    // Update mapped action pads using current bindings (+ decoded hat/key D-pad state)
+    // Update mapped action pads using current bindings (+ decoded hat/key D-pad & Android KeyEvent state)
+    const androidActionSet = new Set(diag.activeAndroidActions ?? []);
     for (const def of MAPPED_PADS) {
       const btnIdx = this.getButtonIndexForDef(def);
       const btn = diag.buttons[btnIdx];
@@ -590,7 +594,17 @@ export class ControllerTester {
         (def.id === 'ddown' && diag.decodedDpad.down) ||
         (def.id === 'dleft' && diag.decodedDpad.left) ||
         (def.id === 'dright' && diag.decodedDpad.right);
-      const active = Boolean((btn && (btn.pressed || btn.value > 0.72)) || decodedActive);
+      const androidActive =
+        (def.id === 'light' && androidActionSet.has('light')) ||
+        (def.id === 'heavy' && androidActionSet.has('heavy')) ||
+        (def.id === 'dash' && androidActionSet.has('dash')) ||
+        (def.id === 'block' && androidActionSet.has('block')) ||
+        ((def.id === 'special' || def.id === 'specialAlt') && androidActionSet.has('special')) ||
+        (def.id === 'start' && androidActionSet.has('start')) ||
+        (def.id === 'select' && androidActionSet.has('recenter'));
+      const active = Boolean(
+        (btn && (btn.pressed || btn.value > 0.72)) || decodedActive || androidActive,
+      );
       const refs = this.mappedTiles.get(def.id);
       if (refs) {
         refs.el.classList.toggle('active', active);

@@ -2127,6 +2127,186 @@ describe('D-pad gameplay & AR arbitration', () => {
       }
     }
   });
+
+  it('connects and merges XREAL XREAL AURA (Slot 0) with non-standard BT pad, Mouse pad, or 2-axis 0-button D-pad node (Slot 1)', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+    const identity = new Quaternion();
+
+    try {
+      const xrealIdle = () =>
+        makeTestPad({
+          index: 0,
+          id: 'XREAL XREAL AURA',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+        });
+      const slot1Pad = (id: string, btn0: boolean, hatX: number) =>
+        makeTestPad({
+          index: 1,
+          id,
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0, hatX, 0],
+          buttons: Array.from({ length: 8 }, (_, i) => ({
+            pressed: i === 0 && btn0,
+            touched: i === 0 && btn0,
+            value: i === 0 && btn0 ? 1 : 0,
+          })),
+        });
+
+      // Case A: Slot 0 = XREAL XREAL AURA (non-standard), Slot 1 = non-standard BT controller
+      const mgrA = new InputManager();
+      pads = [xrealIdle(), slot1Pad('BT Mini Controller', false, 0)];
+      const wakeA = mgrA.poll(0.016, identity, identity, false, false);
+      expect(wakeA.gamepadConnected).toBe(true);
+      expect(mgrA.getDiagnostics().connected).toBe(true);
+      expect(mgrA.getDiagnostics().activeIndex).toBe(1);
+
+      // Slot 0 fires verified-rest Heavy (B2) while Slot 1 fires Light (B0) and Hat Right (axis 6 = +1)
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'XREAL XREAL AURA',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({
+            pressed: i === 2,
+            touched: i === 2,
+            value: i === 2 ? 1 : 0,
+          })),
+        }),
+        slot1Pad('BT Mini Controller', true, 1),
+      ];
+      const mergedA = mgrA.poll(0.016, identity, identity, false, false, null, false);
+      expect(mergedA.fighterInput.lightPressed).toBe(true);
+      expect(mergedA.fighterInput.heavyPressed).toBe(true);
+      expect(mergedA.fighterInput.moveX).toBeGreaterThan(0.8);
+      expect(mgrA.getDiagnostics().buttons[0]?.pressed).toBe(true);
+      expect(mgrA.getDiagnostics().buttons[2]?.pressed).toBe(true);
+      expect(mgrA.getDiagnostics().decodedDpad.right).toBe(true);
+
+      // In 2P Versus mode, Slot 0 and Slot 1 remain isolated
+      const vsA = mgrA.poll(0.016, identity, identity, false, false, null, true);
+      expect(vsA.player2Input.moveX).toBeCloseTo(0, 3);
+      expect(vsA.fighterInput.moveX).toBeGreaterThan(0.8);
+      mgrA.dispose();
+
+      // Case B: Slot 0 = XREAL XREAL AURA, Slot 1 = 'Bluetooth Mouse' composite HID pad
+      const mgrMouse = new InputManager();
+      pads = [xrealIdle(), slot1Pad('Bluetooth Mouse', false, 0)];
+      const wakeMouse = mgrMouse.poll(0.016, identity, identity, false, false);
+      expect(wakeMouse.gamepadConnected).toBe(true);
+      expect(mgrMouse.getDiagnostics().connected).toBe(true);
+      expect(mgrMouse.getDiagnostics().activeIndex).toBe(1);
+
+      pads = [xrealIdle(), slot1Pad('Bluetooth Mouse', true, 1)];
+      const mergedMouse = mgrMouse.poll(0.016, identity, identity, false, false, null, false);
+      expect(mergedMouse.fighterInput.lightPressed).toBe(true);
+      expect(mergedMouse.fighterInput.moveX).toBeGreaterThan(0.8);
+      expect(mgrMouse.getDiagnostics().buttons[0]?.pressed).toBe(true);
+      expect(mgrMouse.getDiagnostics().decodedDpad.right).toBe(true);
+      mgrMouse.dispose();
+
+      // Case C: Slot 0 = XREAL XREAL AURA, Slot 1 = split 2-axis 0-button D-pad node
+      const mgrB = new InputManager();
+      pads = [
+        xrealIdle(),
+        makeTestPad({ index: 1, id: 'HID DPad Node', mapping: '', axes: [0, 0], buttons: [] }),
+      ];
+      const wakeB = mgrB.poll(0.016, identity, identity, false, false);
+      expect(wakeB.gamepadConnected).toBe(true);
+      expect(mgrB.getDiagnostics().activeIndex).toBe(1);
+
+      pads = [
+        xrealIdle(),
+        makeTestPad({ index: 1, id: 'HID DPad Node', mapping: '', axes: [0, -1], buttons: [] }),
+      ];
+      const dpadUpB = mgrB.poll(0.016, identity, identity, false, false);
+      expect(dpadUpB.fighterInput.moveZ).toBeLessThan(-0.8);
+      expect(mgrB.getDiagnostics().decodedDpad.up).toBe(true);
+      mgrB.dispose();
+    } finally {
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('connects sole XREAL XREAL AURA for inspection while blocking stuck-high buttons, 0.52-0.80 chatter, and drifting axes', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+    const identity = new Quaternion();
+    const mgr = new InputManager();
+
+    try {
+      // Frame 1: stuck-high B0, 0.52-0.80 chatter on B1..B5, clean rest on B2, drifting IMU/trackpad axes
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'XREAL XREAL AURA',
+          mapping: '',
+          axes: [0.45, -0.38, 0.68, -0.55, 0.72, -0.61],
+          buttons: Array.from({ length: 12 }, (_, i) => {
+            if (i === 0) return { pressed: true, touched: true, value: 1 };
+            if (i === 1) return { pressed: false, touched: false, value: 0.8 };
+            if (i === 2) return { pressed: false, touched: false, value: 0 };
+            if (i <= 5) return { pressed: false, touched: false, value: 0.52 };
+            return { pressed: false, touched: false, value: 0 };
+          }),
+        }),
+      ];
+      const f1 = mgr.poll(0.016, identity, identity, false, false);
+      expect(f1.gamepadConnected).toBe(true);
+      expect(mgr.getDiagnostics().connected).toBe(true);
+      expect(f1.fighterInput.lightPressed).toBe(false);
+      expect(f1.fighterInput.heavyPressed).toBe(false);
+      expect(f1.fighterInput.dashPressed).toBe(false);
+      expect(f1.fighterInput.blockHeld).toBe(false);
+      expect(f1.fighterInput.specialPressed).toBe(false);
+      expect(Math.hypot(f1.fighterInput.moveX, f1.fighterInput.moveZ)).toBeCloseTo(0, 3);
+
+      // Frame 2: clean verified-rest press on B2 (Heavy) + quantized hat D-pad Right (axes[4] = +1, axes[5] = 0)
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'XREAL XREAL AURA',
+          mapping: '',
+          axes: [0.51, -0.44, 0.72, -0.49, 1, 0],
+          buttons: Array.from({ length: 12 }, (_, i) => {
+            if (i === 0) return { pressed: true, touched: true, value: 1 };
+            if (i === 1) return { pressed: false, touched: false, value: 0.8 };
+            if (i === 2) return { pressed: true, touched: true, value: 1 };
+            if (i <= 5) return { pressed: false, touched: false, value: 0.52 };
+            return { pressed: false, touched: false, value: 0 };
+          }),
+        }),
+      ];
+      const f2 = mgr.poll(0.016, identity, identity, false, false);
+      expect(f2.fighterInput.lightPressed).toBe(false);
+      expect(f2.fighterInput.dashPressed).toBe(false);
+      expect(f2.fighterInput.heavyPressed).toBe(true);
+      expect(f2.fighterInput.moveX).toBeGreaterThan(0.8);
+      expect(mgr.getDiagnostics().decodedDpad.right).toBe(true);
+    } finally {
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
 });
 
 
