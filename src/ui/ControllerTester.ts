@@ -14,7 +14,7 @@ export interface ControllerTesterCallbacks {
   onRescan: () => void;
   onBindAction: (action: RemappableAction, buttonIndex: number) => void;
   onResetBindings: () => void;
-  onConnectWebHid?: () => Promise<void>;
+  onOpenBridgeHelp?: () => void;
 }
 
 interface MappedPadDef {
@@ -78,9 +78,9 @@ export class ControllerTester {
   private readonly envSlotsEl: HTMLSpanElement;
   private readonly envEventsEl: HTMLSpanElement;
   private readonly envXrEl: HTMLSpanElement;
-  private readonly envHidEl: HTMLSpanElement;
+  private readonly envBridgeEl: HTMLSpanElement;
   private readonly envKeyEl: HTMLSpanElement;
-  private readonly hidBtn: HTMLButtonElement;
+  private readonly bridgeBtn: HTMLButtonElement;
 
   private readonly leftCanvas: HTMLCanvasElement;
   private readonly leftCtx: CanvasRenderingContext2D | null;
@@ -128,7 +128,7 @@ export class ControllerTester {
             <h2 class="tester-heading">Controller Tester</h2>
           </div>
           <div class="tester-header-actions">
-            <button id="tester-hid-btn" class="hud-btn hud-btn-ghost" type="button" title="Bypass Android XR MotionEvent drop using direct WebHID reports">Direct HID (AR)</button>
+            <button id="tester-bridge-btn" class="hud-btn hud-btn-ghost" type="button" title="Copy /controller.html relay URL and show ADB bridge command">AR Relay</button>
             <button id="tester-rescan-btn" class="hud-btn hud-btn-ghost" type="button">Rescan</button>
             <button id="tester-reset-map-btn" class="hud-btn hud-btn-ghost" type="button">Reset Mapping</button>
             <button id="tester-reset-btn" class="hud-btn hud-btn-ghost" type="button">Reset Checks</button>
@@ -147,7 +147,7 @@ export class ControllerTester {
           <span id="tester-env-slots" class="env-chip">Slots: 0/0</span>
           <span id="tester-env-events" class="env-chip">Events: 0</span>
           <span id="tester-env-xr" class="env-chip">XR Inputs: 0</span>
-          <span id="tester-env-hid" class="env-chip">WebHID: …</span>
+          <span id="tester-env-bridge" class="env-chip">AR Bridge: …</span>
           <span id="tester-env-key" class="env-chip">Last Key: —</span>
         </div>
         <div id="tester-devices-row" class="tester-devices-row"></div>
@@ -244,9 +244,9 @@ export class ControllerTester {
     this.envSlotsEl = this.q('#tester-env-slots');
     this.envEventsEl = this.q('#tester-env-events');
     this.envXrEl = this.q('#tester-env-xr');
-    this.envHidEl = this.q('#tester-env-hid');
+    this.envBridgeEl = this.q('#tester-env-bridge');
     this.envKeyEl = this.q('#tester-env-key');
-    this.hidBtn = this.q('#tester-hid-btn');
+    this.bridgeBtn = this.q('#tester-bridge-btn');
 
     this.leftCanvas = this.q('#tester-left-stick');
     this.leftCtx = this.leftCanvas.getContext('2d');
@@ -319,9 +319,9 @@ export class ControllerTester {
     }
 
     // Bind controls (blur buttons so Space/Enter never re-clicks them)
-    this.hidBtn.addEventListener('click', () => {
-      this.hidBtn.blur();
-      void this.callbacks.onConnectWebHid?.();
+    this.bridgeBtn.addEventListener('click', () => {
+      this.bridgeBtn.blur();
+      this.callbacks.onOpenBridgeHelp?.();
     });
 
     const closeBtn = this.q<HTMLButtonElement>('#tester-close-btn');
@@ -463,19 +463,21 @@ export class ControllerTester {
     this.envXrEl.textContent = `XR Inputs: ${diag.xrInputSources.length}`;
     this.envXrEl.classList.toggle('ok', diag.xrInputSources.length > 0);
 
-    const hidSupported = Boolean(diag.webHidSupported);
-    const hidConnected = Boolean(diag.webHidConnected);
-    const hidReports = diag.webHidReportCount ?? 0;
-    this.envHidEl.textContent = !hidSupported
-      ? 'WebHID: N/A'
-      : hidConnected
-        ? `WebHID: Active ✓ (${hidReports} rpts)`
-        : 'WebHID: Ready';
-    this.envHidEl.classList.toggle('ok', hidConnected);
-    this.envHidEl.classList.toggle('danger', !hidSupported);
-    this.hidBtn.hidden = !hidSupported;
-    this.hidBtn.textContent = hidConnected ? 'HID Active ✓' : 'Direct HID (AR)';
-    this.hidBtn.classList.toggle('active', hidConnected);
+    const bridgeStream = Boolean(diag.bridgeStreamConnected);
+    const bridgeActive = Boolean(diag.bridgeActive);
+    const bridgeSrc = diag.bridgeSource ?? 'none';
+    const bridgePkts = diag.bridgePacketCount ?? 0;
+    this.envBridgeEl.textContent = bridgeActive
+      ? bridgeSrc === 'adb-evdev'
+        ? `AR Bridge: ADB Live ✓ (${bridgePkts})`
+        : `AR Bridge: Relay Live ✓ (${bridgePkts})`
+      : bridgeStream
+        ? 'AR Bridge: Ready'
+        : 'AR Bridge: Offline';
+    this.envBridgeEl.classList.toggle('ok', bridgeActive);
+    this.envBridgeEl.classList.toggle('danger', !bridgeStream && !bridgeActive);
+    this.bridgeBtn.textContent = bridgeActive ? 'AR Bridge ✓' : 'AR Relay';
+    this.bridgeBtn.classList.toggle('active', bridgeActive);
 
     if (diag.lastKeyEvent) {
       const k = diag.lastKeyEvent;

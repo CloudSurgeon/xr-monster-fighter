@@ -97,6 +97,11 @@ export interface HudSnapshot {
   webHidConnected: boolean;
   webHidLabel: string;
   webHidReportCount: number;
+  bridgeStreamConnected: boolean;
+  bridgeActive: boolean;
+  bridgeSource: 'none' | 'adb-evdev' | 'web-relay';
+  bridgeDeviceName: string;
+  bridgePacketCount: number;
   p2GamepadConnected: boolean;
   p2GamepadLabel: string;
   controllerTesterOpen: boolean;
@@ -400,6 +405,10 @@ export class GameEngine {
         this.inputDebugger.recordEvent('input:blur', 'InputManager cleared keyboard state'),
       onHidEvent: (event, detail) =>
         this.inputDebugger.recordEvent(event, event, detail),
+      onBridgeEvent: (event, detail) => {
+        this.inputDebugger.recordEvent(event, event, detail);
+        this.emitSnapshot();
+      },
     });
     this.inputDebugger.attachGlobal();
 
@@ -1420,6 +1429,7 @@ export class GameEngine {
   public getSnapshot(): HudSnapshot {
     const gp = this.inputManager.getGamepadStatus();
     const hid = this.inputManager.getWebHidStatus();
+    const bridge = this.inputManager.getRemoteBridgeState();
     const pStatus = this.placement.getStatus();
     return {
       phase: this.phase,
@@ -1450,6 +1460,11 @@ export class GameEngine {
       webHidConnected: hid.connected,
       webHidLabel: hid.deviceName,
       webHidReportCount: hid.reportCount,
+      bridgeStreamConnected: bridge.streamConnected,
+      bridgeActive: bridge.active,
+      bridgeSource: bridge.source,
+      bridgeDeviceName: bridge.deviceName,
+      bridgePacketCount: bridge.packetCount,
       p2GamepadConnected: this.p2GamepadConnected,
       p2GamepadLabel: this.p2GamepadLabel,
       controllerTesterOpen: this.controllerTesterOpen,

@@ -3,6 +3,7 @@ import type {
   InputKeyEventDebugInfo,
   InputPollResult,
 } from '../input/InputManager';
+import type { RemoteBridgeDebugState } from '../input/RemoteGamepadBridge';
 
 export interface AuraDebugEvent {
   seq: number;
@@ -38,6 +39,7 @@ export interface AuraDebugGlobalApi {
   clear: () => void;
   getEngineState: () => AuraEngineDebugState | null;
   hidInfo: () => unknown;
+  bridgeInfo: () => RemoteBridgeDebugState | null;
   readonly events: readonly AuraDebugEvent[];
 }
 
@@ -326,6 +328,13 @@ export class InputDebugger {
         const info = self.safeInputSnapshot()?.webHid ?? null;
         if (self.consoleEnabled) {
           console.log('[AURA-DEBUG] WebHID Info:', info);
+        }
+        return info;
+      },
+      bridgeInfo: () => {
+        const info = self.safeInputSnapshot()?.remoteBridge ?? null;
+        if (self.consoleEnabled) {
+          console.log('[AURA-DEBUG] AR Bridge Info:', info);
         }
         return info;
       },
@@ -817,6 +826,12 @@ export class InputDebugger {
             `  hid ${d.vendorId}:${d.productId} "${d.productName}" opened=${d.opened} rpts=[${d.compiledReportIds.join(',')}] axes=[${d.axisKeys.join(',')}] hat=${d.hasHat} btns=${d.buttonCount}`,
           );
         }
+      }
+      if (snap.remoteBridge) {
+        const br = snap.remoteBridge;
+        lines.push(
+          `AR Bridge: stream=${br.streamConnected} active=${br.active} src=${br.source} pkts=${br.packetCount} ageMs=${br.lastPacketAgeMs ?? 'none'} stick=(${br.leftStick.x},${br.leftStick.y}) dpad=${br.dpad.up ? 'U' : ''}${br.dpad.down ? 'D' : ''}${br.dpad.left ? 'L' : ''}${br.dpad.right ? 'R' : ''} "${br.deviceName}"`,
+        );
       }
     }
 

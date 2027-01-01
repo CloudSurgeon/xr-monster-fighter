@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bridge": "node scripts/adb-gamepad-bridge.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.188.0",

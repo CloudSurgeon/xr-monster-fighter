@@ -18,6 +18,11 @@ import type {
 } from '../game/types';
 import { WebHidGamepadManager } from './WebHidGamepad';
 import type { WebHidDebugState, WebHidStatus } from './WebHidGamepad';
+import { RemoteGamepadBridgeClient } from './RemoteGamepadBridge';
+import type {
+  RemoteBridgeDebugState,
+  RemoteBridgeState,
+} from './RemoteGamepadBridge';
 
 interface LegacyNavigator extends Navigator {
   webkitGetGamepads?: () => ArrayLike<Gamepad | null>;
@@ -95,6 +100,7 @@ export interface InputDebugSnapshot {
   leftStickOut: DeadzoneVec2;
   compactDebugLine: string;
   webHid: WebHidDebugState;
+  remoteBridge: RemoteBridgeDebugState;
 }
 
 export interface InputDebugObserver {
@@ -102,6 +108,7 @@ export interface InputDebugObserver {
   onGamepadEvent?: (type: 'gamepadconnected' | 'gamepaddisconnected', gp: Gamepad) => void;
   onWindowBlur?: () => void;
   onHidEvent?: (event: string, detail?: unknown) => void;
+  onBridgeEvent?: (event: string, detail?: unknown) => void;
 }
 
 type AndroidGamepadKeyAction = 'light' | 'dash' | 'heavy' | 'special' | 'block' | 'start' | 'recenter';
@@ -438,6 +445,7 @@ export class InputManager {
   private lastDiagnostics: GamepadDiagnosticsSnapshot = this.buildEmptyDiagnostics();
   private debugObserver: InputDebugObserver | null = null;
   private readonly webHid: WebHidGamepadManager;
+  private readonly remoteBridge: RemoteGamepadBridgeClient;
 
   private readonly camForward = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
@@ -454,6 +462,9 @@ export class InputManager {
   constructor() {
     this.webHid = new WebHidGamepadManager((event, detail) => {
       this.debugObserver?.onHidEvent?.(event, detail);
+    });
+    this.remoteBridge = new RemoteGamepadBridgeClient((event, detail) => {
+      this.debugObserver?.onBridgeEvent?.(event, detail);
     });
     this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
@@ -514,8 +525,17 @@ export class InputManager {
     return this.webHid.tryAutoReconnect();
   }
 
+  public getRemoteBridgeState(nowMs?: number): RemoteBridgeState {
+    return this.remoteBridge.getState(nowMs);
+  }
+
+  public injectRemoteBridgePayload(payload: unknown, nowMs?: number): boolean {
+    return this.remoteBridge.injectPayload(payload, nowMs);
+  }
+
   public dispose(): void {
     this.webHid.dispose();
+    this.remoteBridge.dispose();
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDownBound, true);
       window.removeEventListener('keyup', this.onKeyUpBound, true);
@@ -676,6 +696,7 @@ export class InputManager {
       leftStickOut: { ...this.lastDiagnostics.leftStickOut },
       compactDebugLine: this.lastDebugLine,
       webHid: this.webHid.getDebugState(),
+      remoteBridge: this.remoteBridge.getDebugState(),
     };
   }
 
@@ -900,6 +921,12 @@ export class InputManager {
       this.preferredDeviceKey === null &&
       hidState.connected &&
       hidState.reportCount > 0;
+    const bridgeState = this.remoteBridge.getState();
+    const bridgeLive =
+      !enablePlayer2 &&
+      this.preferredDeviceKey === null &&
+      bridgeState.active;
+    const bridgeMergeButtons = bridgeLive && bridgeState.source === 'web-relay';
     const hadGamepad = this.gamepadConnected;
     if (active) {
       this.applyActiveCandidate(active);
@@ -909,6 +936,15 @@ export class InputManager {
       this.activeSource = 'none';
       this.lastActiveGamepad = null;
       this.gamepadLabel = this.formatGamepadLabel(hidState.deviceName || 'Direct HID');
+    } else if (bridgeLive) {
+      this.gamepadConnected = true;
+      this.activeGamepadIndex = null;
+      this.activeSource = 'none';
+      this.lastActiveGamepad = null;
+      this.gamepadLabel = this.formatGamepadLabel(
+        bridgeState.deviceName ||
+          (bridgeState.source === 'adb-evdev' ? 'AR Bridge (ADB)' : 'AR Relay'),
+      );
     } else {
       this.applyActiveCandidate(null);
     }
@@ -938,7 +974,7 @@ export class InputManager {
     let gpStartTapped = false;
     let gpPlaceToggle = false;
 
-    if (active || hidLive) {
+    if (active || hidLive || bridgeLive) {
       let light = false;
       let dash = false;
       let heavy = false;
@@ -954,7 +990,35 @@ export class InputManager {
       let dpadRight = false;
       let rightStick: DeadzoneVec2 = { x: 0, y: 0 };
 
-      if (!active && hidLive) {
+      if (!active && !hidLive && bridgeLive) {
+        const bStick = applyRadialDeadzone(
+          bridgeState.leftStick.x,
+          bridgeState.leftStick.y,
+          this.deadzone,
+        );
+        rightStick = applyRadialDeadzone(
+          bridgeState.rightStick.x,
+          bridgeState.rightStick.y,
+          this.deadzone,
+        );
+        rawX += bStick.x;
+        rawZ += bStick.y;
+        stickNavX = bStick.x;
+        stickNavY = bStick.y;
+        dpadUp = bridgeState.dpad.up;
+        dpadDown = bridgeState.dpad.down;
+        dpadLeft = bridgeState.dpad.left;
+        dpadRight = bridgeState.dpad.right;
+        light = bridgeState.buttons.light;
+        dash = bridgeState.buttons.dash;
+        heavy = bridgeState.buttons.heavy;
+        specialY = bridgeState.buttons.specialAlt;
+        block = bridgeState.buttons.block;
+        specialR1 = bridgeState.buttons.special;
+        select = bridgeState.buttons.select;
+        start = bridgeState.buttons.start;
+        l3 = bridgeState.buttons.place;
+      } else if (!active && hidLive) {
         const hidStick = applyRadialDeadzone(
           hidState.leftStick.x,
           hidState.leftStick.y,
@@ -1074,6 +1138,41 @@ export class InputManager {
             dpadDown = dpadDown || hidState.dpad.down;
             dpadLeft = dpadLeft || hidState.dpad.left;
             dpadRight = dpadRight || hidState.dpad.right;
+          }
+
+          if (bridgeLive) {
+            const bStick = applyRadialDeadzone(
+              bridgeState.leftStick.x,
+              bridgeState.leftStick.y,
+              this.deadzone,
+            );
+            if (Math.hypot(bStick.x, bStick.y) > Math.hypot(xrStickX, xrStickY)) {
+              xrStickX = bStick.x;
+              xrStickY = bStick.y;
+            }
+            const bRight = applyRadialDeadzone(
+              bridgeState.rightStick.x,
+              bridgeState.rightStick.y,
+              this.deadzone,
+            );
+            if (Math.hypot(bRight.x, bRight.y) > Math.hypot(rightStick.x, rightStick.y)) {
+              rightStick = bRight;
+            }
+            dpadUp = dpadUp || bridgeState.dpad.up;
+            dpadDown = dpadDown || bridgeState.dpad.down;
+            dpadLeft = dpadLeft || bridgeState.dpad.left;
+            dpadRight = dpadRight || bridgeState.dpad.right;
+            if (bridgeMergeButtons || active.source === 'xr') {
+              light = light || bridgeState.buttons.light;
+              dash = dash || bridgeState.buttons.dash;
+              heavy = heavy || bridgeState.buttons.heavy;
+              specialY = specialY || bridgeState.buttons.specialAlt;
+              block = block || bridgeState.buttons.block;
+              specialR1 = specialR1 || bridgeState.buttons.special;
+              select = select || bridgeState.buttons.select;
+              start = start || bridgeState.buttons.start;
+              l3 = l3 || bridgeState.buttons.place;
+            }
           }
 
           const xrMag = Math.hypot(xrStickX, xrStickY);
@@ -1200,6 +1299,42 @@ export class InputManager {
               dpadDown = dpadDown || hidState.dpad.down;
               dpadLeft = dpadLeft || hidState.dpad.left;
               dpadRight = dpadRight || hidState.dpad.right;
+            }
+
+            // AR Bridge (ADB evdev or /controller.html relay) dominant-vector merge
+            if (bridgeLive) {
+              const bStick = applyRadialDeadzone(
+                bridgeState.leftStick.x,
+                bridgeState.leftStick.y,
+                this.deadzone,
+              );
+              if (Math.hypot(bStick.x, bStick.y) > Math.hypot(mergedStickX, mergedStickY)) {
+                mergedStickX = bStick.x;
+                mergedStickY = bStick.y;
+              }
+              const bRight = applyRadialDeadzone(
+                bridgeState.rightStick.x,
+                bridgeState.rightStick.y,
+                this.deadzone,
+              );
+              if (Math.hypot(bRight.x, bRight.y) > Math.hypot(rightStick.x, rightStick.y)) {
+                rightStick = bRight;
+              }
+              dpadUp = dpadUp || bridgeState.dpad.up;
+              dpadDown = dpadDown || bridgeState.dpad.down;
+              dpadLeft = dpadLeft || bridgeState.dpad.left;
+              dpadRight = dpadRight || bridgeState.dpad.right;
+              if (bridgeMergeButtons) {
+                light = light || bridgeState.buttons.light;
+                dash = dash || bridgeState.buttons.dash;
+                heavy = heavy || bridgeState.buttons.heavy;
+                specialY = specialY || bridgeState.buttons.specialAlt;
+                block = block || bridgeState.buttons.block;
+                specialR1 = specialR1 || bridgeState.buttons.special;
+                select = select || bridgeState.buttons.select;
+                start = start || bridgeState.buttons.start;
+                l3 = l3 || bridgeState.buttons.place;
+              }
             }
           }
 
@@ -2332,8 +2467,12 @@ export class InputManager {
     const hidPart = hidState.connected
       ? ` | HID:${hidState.reportCount}(${hidState.leftStick.x.toFixed(1)},${hidState.leftStick.y.toFixed(1)})`
       : '';
+    const bridgeState = this.remoteBridge.getState();
+    const bridgePart = bridgeState.active
+      ? ` | BRG:${bridgeState.source === 'adb-evdev' ? 'adb' : 'web'}:${bridgeState.packetCount}(${bridgeState.leftStick.x.toFixed(1)},${bridgeState.leftStick.y.toFixed(1)})`
+      : '';
 
-    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}${xrPart}${hidPart}`;
+    return `SRC:${srcPart} | AX:${axPart} | DP:${dpDirs} | BTN:${btnPart} | KEY:${keyPart}${xrPart}${hidPart}${bridgePart}`;
   }
 
   private getActiveAndroidActions(): string[] {
@@ -2350,6 +2489,7 @@ export class InputManager {
     const isSecureContext =
       typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true;
     const gamepadApiAvailable = this.getGamepadsFn() !== null;
+    const bridgeState = this.remoteBridge?.getState();
     return {
       connected: false,
       activeIndex: null,
@@ -2380,6 +2520,11 @@ export class InputManager {
       webHidConnected: false,
       webHidDeviceName: '',
       webHidReportCount: 0,
+      bridgeStreamConnected: bridgeState?.streamConnected ?? false,
+      bridgeActive: false,
+      bridgeSource: 'none',
+      bridgeDeviceName: bridgeState?.deviceName ?? '',
+      bridgePacketCount: bridgeState?.packetCount ?? 0,
     };
   }
 
@@ -2397,6 +2542,15 @@ export class InputManager {
       webHidConnected: hidState.connected,
       webHidDeviceName: hidState.deviceName,
       webHidReportCount: hidState.reportCount,
+    };
+    const bridgeState = this.remoteBridge.getState();
+    const bridgeLive = this.preferredDeviceKey === null && bridgeState.active;
+    const bridgeMeta = {
+      bridgeStreamConnected: bridgeState.streamConnected,
+      bridgeActive: bridgeState.active,
+      bridgeSource: bridgeState.source,
+      bridgeDeviceName: bridgeState.deviceName,
+      bridgePacketCount: bridgeState.packetCount,
     };
 
     const devices: GamepadDeviceInfo[] = collected.candidates.map((c) => ({
@@ -2441,6 +2595,12 @@ export class InputManager {
       decodedDpad.left = decodedDpad.left || hidState.dpad.left;
       decodedDpad.right = decodedDpad.right || hidState.dpad.right;
     }
+    if (bridgeLive) {
+      decodedDpad.up = decodedDpad.up || bridgeState.dpad.up;
+      decodedDpad.down = decodedDpad.down || bridgeState.dpad.down;
+      decodedDpad.left = decodedDpad.left || bridgeState.dpad.left;
+      decodedDpad.right = decodedDpad.right || bridgeState.dpad.right;
+    }
     const usableBtPads = collected.candidates.filter((c) => this.isUsableBtGamepad(c));
     const xrCandidates = collected.candidates.filter((c) => c.source === 'xr');
     if (active) {
@@ -2474,6 +2634,7 @@ export class InputManager {
         return {
           ...this.buildEmptyDiagnostics(),
           ...hidMeta,
+          ...bridgeMeta,
           connected: true,
           activeId: hidState.deviceName || 'Direct HID',
           mapping: 'webhid',
@@ -2512,9 +2673,76 @@ export class InputManager {
           activeAndroidActions,
         };
       }
+      if (bridgeLive) {
+        const rawBtns =
+          bridgeState.rawButtons.length > 0
+            ? bridgeState.rawButtons
+            : [
+                bridgeState.buttons.light,
+                bridgeState.buttons.dash,
+                bridgeState.buttons.heavy,
+                bridgeState.buttons.specialAlt,
+                bridgeState.buttons.block,
+                bridgeState.buttons.special,
+                false,
+                false,
+                bridgeState.buttons.select,
+                bridgeState.buttons.start,
+                bridgeState.buttons.place,
+                false,
+                bridgeState.dpad.up,
+                bridgeState.dpad.down,
+                bridgeState.dpad.left,
+                bridgeState.dpad.right,
+              ];
+        return {
+          ...this.buildEmptyDiagnostics(),
+          ...hidMeta,
+          ...bridgeMeta,
+          connected: true,
+          activeId:
+            bridgeState.deviceName ||
+            (bridgeState.source === 'adb-evdev' ? 'AR Bridge (ADB)' : 'AR Relay'),
+          mapping: bridgeState.source,
+          isSecureContext: collected.isSecureContext,
+          gamepadApiAvailable: collected.gamepadApiAvailable,
+          rawSlotCount: collected.rawSlotCount,
+          connectedEventCount: this.connectedEventCount,
+          xrInputSources: collected.xrInputSources,
+          lastKeyEvent: this.lastKeyEvent,
+          devices,
+          leftStickRaw: { ...bridgeState.leftStick },
+          leftStickOut: applyRadialDeadzone(
+            bridgeState.leftStick.x,
+            bridgeState.leftStick.y,
+            this.deadzone,
+          ),
+          rightStickRaw: { ...bridgeState.rightStick },
+          rightStickOut: applyRadialDeadzone(
+            bridgeState.rightStick.x,
+            bridgeState.rightStick.y,
+            this.deadzone,
+          ),
+          axes: [
+            bridgeState.leftStick.x,
+            bridgeState.leftStick.y,
+            bridgeState.rightStick.x,
+            bridgeState.rightStick.y,
+          ],
+          buttons: rawBtns.map((pressed, index) => ({
+            index,
+            pressed,
+            value: pressed ? 1 : 0,
+          })),
+          decodedDpad,
+          activeKeys,
+          activeAndroidActions,
+        };
+      }
       return {
         ...this.buildEmptyDiagnostics(),
         ...hidMeta,
+        ...bridgeMeta,
         isSecureContext: collected.isSecureContext,
         gamepadApiAvailable: collected.gamepadApiAvailable,
         rawSlotCount: collected.rawSlotCount,
@@ -2571,6 +2799,20 @@ export class InputManager {
         ry = hidState.rightStick.y;
       }
     }
+    if (bridgeLive) {
+      if (
+        Math.hypot(bridgeState.leftStick.x, bridgeState.leftStick.y) >
+        Math.hypot(leftRaw.x, leftRaw.y)
+      ) {
+        leftRaw = { ...bridgeState.leftStick };
+      }
+      if (
+        Math.hypot(bridgeState.rightStick.x, bridgeState.rightStick.y) > Math.hypot(rx, ry)
+      ) {
+        rx = bridgeState.rightStick.x;
+        ry = bridgeState.rightStick.y;
+      }
+    }
 
     const buttons: GamepadButtonReading[] = [];
     if (this.preferredDeviceKey !== null) {
@@ -2622,6 +2864,7 @@ export class InputManager {
 
     return {
       ...hidMeta,
+      ...bridgeMeta,
       connected: true,
       activeIndex: active.index,
       activeKey: active.key,

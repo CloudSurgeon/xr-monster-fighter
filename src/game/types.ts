@@ -587,6 +587,11 @@ export interface GamepadDiagnosticsSnapshot {
   webHidConnected?: boolean;
   webHidDeviceName?: string;
   webHidReportCount?: number;
+  bridgeStreamConnected?: boolean;
+  bridgeActive?: boolean;
+  bridgeSource?: 'none' | 'adb-evdev' | 'web-relay';
+  bridgeDeviceName?: string;
+  bridgePacketCount?: number;
 }
 
 export interface HudInputTelemetry {

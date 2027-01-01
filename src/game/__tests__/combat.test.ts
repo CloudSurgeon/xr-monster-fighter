@@ -39,6 +39,17 @@ import {
 import type { ArenaOrb, ClashState, SpecialHazard } from '../types';
 import { AssetPipeline, normalizeManifest } from '../../assets/AssetPipeline';
 import {
+  EvdevGamepadTracker,
+  parseGeteventCapabilities,
+  parseGeteventLine,
+  scoreEvdevGamepadDevice,
+  selectGamepadDevices,
+} from '../../../scripts/evdev-parser.mjs';
+import {
+  BRIDGE_STALE_TIMEOUT_MS,
+  createEmptyBridgeButtons,
+} from '../../input/RemoteGamepadBridge';
+import {
   MAX_ARENA_RIPPLES,
   createInitialArenaRipples,
   pushArenaRipple,
@@ -3123,6 +3134,279 @@ describe('D-pad gameplay & AR arbitration', () => {
         Object.defineProperty(globalThis.navigator, 'hid', origNavHid);
       } else {
         delete (globalThis.navigator as { hid?: unknown }).hid;
+      }
+    }
+  });
+
+  it('parses getevent -p capabilities, filters XREAL AURA IMU, decodes signed hex lines, and batches on SYN_REPORT', () => {
+    const sampleCaps = [
+      'add device 1: /dev/input/event3',
+      '  name:     "XREAL XREAL AURA"',
+      '  events:',
+      '    KEY (0001): 0130  0131',
+      '    ABS (0003): 0000  : value 0, min -32768, max 32767, fuzz 0, flat 0, resolution 0',
+      '                0001  : value 0, min -32768, max 32767, fuzz 0, flat 0, resolution 0',
+      'add device 2: /dev/input/event5',
+      '  name:     "XREAL Game Controller Consumer Control"',
+      '  events:',
+      '    KEY (0001): 009e  0130* 0131  0133  0134  0136  0137',
+      '                013a  013b  013d',
+      '    ABS (0003): 0000  : value 128, min 0, max 255, fuzz 0, flat 0, resolution 0',
+      '                0001  : value 128, min 0, max 255, fuzz 0, flat 0, resolution 0',
+      '                0002  : value 0, min 0, max 255, fuzz 0, flat 0, resolution 0',
+      '                0003  : value 128, min 0, max 255, fuzz 0, flat 0, resolution 0',
+      '                0004  : value 128, min 0, max 255, fuzz 0, flat 0, resolution 0',
+      '                0010  : value 0, min -1, max 1, fuzz 0, flat 0, resolution 0',
+      '                0011  : value 0, min -1, max 1, fuzz 0, flat 0, resolution 0',
+      'add device 3: /dev/input/event7',
+      '  name:     "fts_ts touchscreen"',
+      '  events:',
+      '    ABS (0003): 0035  : value 0, min 0, max 1080, fuzz 0, flat 0, resolution 0',
+    ].join('\n');
+
+    const devices = parseGeteventCapabilities(sampleCaps);
+    expect(devices).toHaveLength(3);
+    expect(scoreEvdevGamepadDevice(devices[0])).toBe(-1000);
+    expect(scoreEvdevGamepadDevice(devices[2])).toBe(-1000);
+    expect(scoreEvdevGamepadDevice(devices[1])).toBeGreaterThanOrEqual(200);
+
+    const selected = selectGamepadDevices(devices);
+    expect(selected.map((d) => d.path)).toEqual(['/dev/input/event5']);
+
+    const tracker = new EvdevGamepadTracker({
+      deviceName: selected[0].name,
+      absAxes: selected[0].absAxes,
+    });
+    // ABS_Z rests at 0 (normalized -1.0 trigger) so right stick auto-selects (ABS_RX, ABS_RY)
+    expect(tracker.rightAxisX).toBe(0x03);
+    expect(tracker.rightAxisY).toBe(0x04);
+
+    // Non-prefixed single-device lines + prefixed multi-device line with signed -1 (ffffffff)
+    expect(tracker.applyEvent(parseGeteventLine('0003 0000 000000ff', '/dev/input/event5'))).toBeNull();
+    expect(
+      tracker.applyEvent(parseGeteventLine('/dev/input/event5: 0003 0011 ffffffff')),
+    ).toBeNull();
+    expect(tracker.applyEvent(parseGeteventLine('0001 0130 00000001', '/dev/input/event5'))).toBeNull();
+    expect(tracker.applyEvent(parseGeteventLine('0001 0133 00000001', '/dev/input/event5'))).toBeNull();
+
+    const snap = tracker.applyEvent(parseGeteventLine('0000 0000 00000000', '/dev/input/event5'));
+    expect(snap).not.toBeNull();
+    expect(snap!.source).toBe('adb-evdev');
+    expect(snap!.leftStick.x).toBeCloseTo(1, 3);
+    expect(snap!.leftStick.y).toBe(0);
+    expect(snap!.dpad).toEqual({ up: true, down: false, left: false, right: false });
+    expect(snap!.buttons.light).toBe(true);
+    expect(snap!.buttons.heavy).toBe(true);
+    expect(snap!.rawButtons[0]).toBe(true);
+    expect(snap!.rawButtons[2]).toBe(true);
+    expect(snap!.rawButtons[12]).toBe(true);
+
+    // Second SYN_REPORT with no new events returns null
+    expect(tracker.applyEvent(parseGeteventLine('0000 0000 00000000', '/dev/input/event5'))).toBeNull();
+  });
+
+  it('merges adb-evdev bridge sticks and hat D-pad into frozen AR gp:1 without double-scaling or button merge, and expires after stale timeout', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const origDateNow = Date.now;
+    let fakeNow = 100000;
+    Date.now = () => fakeNow;
+
+    let pads: Array<Gamepad | null> = [
+      makeTestPad({
+        index: 1,
+        id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+        mapping: '',
+        axes: [0, 0, 0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, (_, i) => ({
+          pressed: i === 0,
+          touched: i === 0,
+          value: i === 0 ? 1 : 0,
+        })),
+        timestamp: 200,
+      }),
+    ];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const mgr = new InputManager();
+    const identity = new Quaternion();
+    try {
+      const injected = mgr.injectRemoteBridgePayload(
+        {
+          source: 'adb-evdev',
+          deviceName: 'XREAL Game Controller Consumer Control',
+          timestamp: fakeNow,
+          leftStick: { x: 1, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          dpad: { up: true, down: false, left: false, right: false },
+          buttons: { ...createEmptyBridgeButtons(), heavy: true },
+        },
+        fakeNow,
+      );
+      expect(injected).toBe(true);
+
+      const arRes = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(arRes.fighterInput.moveX).toBeGreaterThan(0.65);
+      expect(arRes.fighterInput.moveZ).toBeLessThan(-0.65);
+      expect(arRes.navRight).toBe(true);
+      expect(arRes.navUp).toBe(true);
+      expect(arRes.fighterInput.lightPressed).toBe(true);
+      // Must NOT merge adb-evdev buttons onto live gp:1
+      expect(arRes.fighterInput.heavyPressed).toBe(false);
+      expect(mgr.getCompactDebugLine()).toContain('BRG:adb:');
+
+      // Dominant-vector check at 0.35 (must NOT double-scale to ~0.70)
+      const partialRaw = 0.35;
+      const expectedSingle = applyRadialDeadzone(partialRaw, 0, GAMEPAD_DEADZONE).x;
+      pads = [
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [partialRaw, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+          timestamp: 250,
+        }),
+      ];
+      mgr.injectRemoteBridgePayload(
+        {
+          source: 'adb-evdev',
+          deviceName: 'XREAL Game Controller Consumer Control',
+          timestamp: fakeNow,
+          leftStick: { x: partialRaw, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          dpad: { up: false, down: false, left: false, right: false },
+          buttons: createEmptyBridgeButtons(),
+        },
+        fakeNow,
+      );
+      const res2d = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(res2d.fighterInput.moveX).toBeCloseTo(expectedSingle, 2);
+      expect(res2d.fighterInput.moveX).toBeLessThan(expectedSingle + 0.05);
+
+      // Advance past BRIDGE_STALE_TIMEOUT_MS -> bridge zeroes out cleanly
+      fakeNow += BRIDGE_STALE_TIMEOUT_MS + 50;
+      pads = [
+        makeTestPad({
+          index: 1,
+          id: 'XREAL Game Controller Consumer Control (Vendor: 3537 Product: 0932)',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0],
+          buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+          timestamp: 250,
+        }),
+      ];
+      const staleRes = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(staleRes.fighterInput.moveX).toBe(0);
+      expect(staleRes.fighterInput.moveZ).toBe(0);
+      expect(mgr.getRemoteBridgeState(fakeNow).active).toBe(false);
+    } finally {
+      mgr.dispose();
+      Date.now = origDateNow;
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('supports web-relay standalone operation with 0 browser gamepads and merges buttons onto active gp:0', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const mgr = new InputManager();
+    const identity = new Quaternion();
+    try {
+      const now = Date.now();
+      mgr.injectRemoteBridgePayload(
+        {
+          source: 'web-relay',
+          deviceName: 'Phone Relay Pad',
+          timestamp: now,
+          leftStick: { x: 0.9, y: 0 },
+          rightStick: { x: 0, y: -0.8 },
+          dpad: { up: false, down: true, left: false, right: false },
+          buttons: {
+            ...createEmptyBridgeButtons(),
+            light: true,
+            heavy: true,
+          },
+        },
+        now,
+      );
+
+      const standalone = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(standalone.gamepadConnected).toBe(true);
+      expect(standalone.fighterInput.moveX).toBeGreaterThan(0.6);
+      expect(standalone.fighterInput.moveZ).toBeGreaterThan(0.6);
+      expect(standalone.fighterInput.lightPressed).toBe(true);
+      expect(standalone.fighterInput.heavyPressed).toBe(true);
+      expect(standalone.navDown).toBe(true);
+
+      const diag = mgr.getDiagnostics();
+      expect(diag.connected).toBe(true);
+      expect(diag.bridgeActive).toBe(true);
+      expect(diag.bridgeSource).toBe('web-relay');
+      expect(diag.mapping).toBe('web-relay');
+      expect(mgr.getCompactDebugLine()).toContain('BRG:web:');
+
+      // Release standalone buttons, then attach gp:0 and verify web-relay merges buttons cleanly
+      mgr.injectRemoteBridgePayload(
+        {
+          source: 'web-relay',
+          deviceName: 'Phone Relay Pad',
+          timestamp: now,
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          dpad: { up: false, down: false, left: false, right: false },
+          buttons: createEmptyBridgeButtons(),
+        },
+        now,
+      );
+      mgr.poll(0.016, identity, identity, false, false, null);
+      mgr.consumeBuffers();
+
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+          mapping: 'standard',
+          axes: [0, 0, 0, 0],
+          buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+          timestamp: 400,
+        }),
+      ];
+      mgr.injectRemoteBridgePayload(
+        {
+          source: 'web-relay',
+          deviceName: 'Phone Relay Pad',
+          timestamp: now,
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          dpad: { up: false, down: false, left: false, right: true },
+          buttons: {
+            ...createEmptyBridgeButtons(),
+            heavy: true,
+          },
+        },
+        now,
+      );
+      const merged = mgr.poll(0.016, identity, identity, false, false, null);
+      expect(merged.fighterInput.heavyPressed).toBe(true);
+      expect(merged.navRight).toBe(true);
+    } finally {
+      mgr.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
       }
     }
   });
