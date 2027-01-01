@@ -220,7 +220,11 @@ export type RemappableAction =
   | 'special'
   | 'select'
   | 'start'
-  | 'place';
+  | 'place'
+  | 'dpadUp'
+  | 'dpadDown'
+  | 'dpadLeft'
+  | 'dpadRight';
 
 export type GamepadBindings = Record<RemappableAction, number>;
 
@@ -234,6 +238,10 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindings = {
   select: 8,
   start: 9,
   place: 10,
+  dpadUp: 12,
+  dpadDown: 13,
+  dpadLeft: 14,
+  dpadRight: 15,
 };
 
 export interface FloorDangerZone {
@@ -572,6 +580,7 @@ export interface GamepadDiagnosticsSnapshot {
   rightStickOut: { x: number; y: number };
   axes: number[];
   buttons: GamepadButtonReading[];
+  decodedDpad: { up: boolean; down: boolean; left: boolean; right: boolean };
   activeKeys: string[];
 }
 

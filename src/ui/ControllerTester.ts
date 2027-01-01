@@ -35,10 +35,10 @@ const MAPPED_PADS: readonly MappedPadDef[] = [
   { id: 'start', action: 'start', label: 'Start', role: 'Pause/Reset' },
   { id: 'place', action: 'place', label: 'L3', role: 'Place Mode' },
   { id: 'r3', fixedIndex: 11, label: 'R3', role: 'Aux' },
-  { id: 'dup', fixedIndex: 12, label: 'D-Up', role: 'Move / Nav' },
-  { id: 'ddown', fixedIndex: 13, label: 'D-Down', role: 'Move / Nav' },
-  { id: 'dleft', fixedIndex: 14, label: 'D-Left', role: 'Move / Nav' },
-  { id: 'dright', fixedIndex: 15, label: 'D-Right', role: 'Move / Nav' },
+  { id: 'dup', action: 'dpadUp', label: 'D-Up', role: 'Move / Nav' },
+  { id: 'ddown', action: 'dpadDown', label: 'D-Down', role: 'Move / Nav' },
+  { id: 'dleft', action: 'dpadLeft', label: 'D-Left', role: 'Move / Nav' },
+  { id: 'dright', action: 'dpadRight', label: 'D-Right', role: 'Move / Nav' },
 ];
 
 const KEYBOARD_MIRROR_KEYS: readonly string[] = [
@@ -562,7 +562,7 @@ export class ControllerTester {
     const totalBtns = diag.buttons.length;
     for (let idx = 0; idx < totalBtns; idx += 1) {
       const btn = diag.buttons[idx];
-      const active = Boolean(btn && (btn.pressed || btn.value > 0.5));
+      const active = Boolean(btn && (btn.pressed || btn.value > 0.72));
       const prev = this.prevButtonPressed.get(idx) ?? false;
       if (active && !prev) {
         newlyPressed.push(idx);
@@ -581,11 +581,16 @@ export class ControllerTester {
       this.pushLog(`Rebound ${def?.role ?? action} → B${capturedBtn}`);
     }
 
-    // Update mapped action pads using current bindings
+    // Update mapped action pads using current bindings (+ decoded hat/key D-pad state)
     for (const def of MAPPED_PADS) {
       const btnIdx = this.getButtonIndexForDef(def);
       const btn = diag.buttons[btnIdx];
-      const active = Boolean(btn && (btn.pressed || btn.value > 0.5));
+      const decodedActive =
+        (def.id === 'dup' && diag.decodedDpad.up) ||
+        (def.id === 'ddown' && diag.decodedDpad.down) ||
+        (def.id === 'dleft' && diag.decodedDpad.left) ||
+        (def.id === 'dright' && diag.decodedDpad.right);
+      const active = Boolean((btn && (btn.pressed || btn.value > 0.72)) || decodedActive);
       const refs = this.mappedTiles.get(def.id);
       if (refs) {
         refs.el.classList.toggle('active', active);
@@ -616,7 +621,7 @@ export class ControllerTester {
     for (let i = 0; i < this.rawButtonCells.length; i += 1) {
       const reading = diag.buttons[i];
       const val = reading ? reading.value : 0;
-      const active = Boolean(reading && (reading.pressed || val > 0.5));
+      const active = Boolean(reading && (reading.pressed || val > 0.72));
       const cell = this.rawButtonCells[i];
       cell.el.classList.toggle('active', active);
       cell.el.classList.toggle('present', Boolean(reading));

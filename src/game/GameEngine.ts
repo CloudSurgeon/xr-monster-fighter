@@ -263,6 +263,7 @@ export class GameEngine {
   private arSupported = false;
   private pendingXRRecenterFrames = 0;
   private hasDomOverlay = false;
+  private domOverlayRoot: HTMLElement | null = null;
   private arEntryGraceTimer = 0;
   private arSeenVisible = false;
 
@@ -299,6 +300,7 @@ export class GameEngine {
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.xr.enabled = true;
     this.renderer.xr.setReferenceSpaceType('local-floor');
+    this.renderer.domElement.tabIndex = -1;
 
     container.appendChild(this.renderer.domElement);
 
@@ -563,6 +565,24 @@ export class GameEngine {
     ];
   }
 
+  private focusGameplayCanvas(): void {
+    const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    if (
+      activeEl &&
+      activeEl.tagName === 'BUTTON' &&
+      !activeEl.closest('#title-overlay, #pause-dock, #xr-pause-dock, #perk-draft-dock, #match-end-actions, #controller-tester-modal')
+    ) {
+      activeEl.blur();
+    } else if (activeEl && activeEl.tagName === 'BUTTON' && !this.pauseMenuOpen && !this.controllerTesterOpen && this.phase !== 'title') {
+      activeEl.blur();
+    }
+    const target =
+      this.hasDomOverlay && this.xrActive && this.domOverlayRoot
+        ? this.domOverlayRoot
+        : this.renderer.domElement;
+    target.focus?.({ preventScroll: true });
+  }
+
   public setPauseMenuOpen(open: boolean): void {
     if (open && (this.phase === 'title' || this.perkDraftActive)) return;
     this.pauseMenuOpen = open;
@@ -574,6 +594,7 @@ export class GameEngine {
       this.holoMenu.showPause(this.getPauseMenuItems(), this.pauseMenuIndex);
     } else {
       this.holoMenu.hide();
+      this.focusGameplayCanvas();
     }
     this.emitSnapshot();
   }
@@ -803,6 +824,8 @@ export class GameEngine {
       this.placement.cancelPlacement();
       this.inputManager.consumeBuffers();
       this.callbacks.onDiagnostics?.(this.inputManager.getDiagnostics());
+    } else if (this.phase !== 'title') {
+      this.focusGameplayCanvas();
     }
     this.emitSnapshot();
   }
@@ -930,6 +953,7 @@ export class GameEngine {
     this.xrSession = session;
     this.xrActive = true;
     this.hasDomOverlay = overlaySupported;
+    this.domOverlayRoot = overlaySupported ? (domOverlayRoot ?? null) : null;
     this.arEntryGraceTimer = 2.0;
     this.arSeenVisible = session.visibilityState === 'visible';
     this.controls.enabled = false;
@@ -958,14 +982,6 @@ export class GameEngine {
         this.emitSnapshot();
       }
     });
-    session.addEventListener('selectstart', (ev) => {
-      const gp = ev.inputSource?.gamepad;
-      this.inputManager.notifyXRSelectStart(Boolean(gp && gp.buttons.length > 0));
-    });
-    session.addEventListener('squeezestart', (ev) => {
-      const gp = ev.inputSource?.gamepad;
-      this.inputManager.notifyXRSqueezeStart(Boolean(gp && gp.buttons.length >= 2));
-    });
     session.addEventListener('inputsourceschange', () => {
       this.inputManager.rescanGamepads(this.xrSession);
       this.emitSnapshot();
@@ -977,15 +993,12 @@ export class GameEngine {
     void this.placement.onXRSessionStart(session);
     this.callbacks.onXRSessionChange?.(true, overlaySupported);
 
-    if (overlaySupported && domOverlayRoot) {
-      domOverlayRoot.focus?.({ preventScroll: true });
-    }
-
     if (this.phase === 'title') {
       this.startMatch();
     } else if (this.pauseMenuOpen) {
       this.setPauseMenuOpen(false);
     }
+    this.focusGameplayCanvas();
     this.inputManager.consumeBuffers();
     this.inputManager.resetMenuEdges();
     this.emitSnapshot();
@@ -1003,6 +1016,7 @@ export class GameEngine {
     this.xrSession = null;
     this.xrActive = false;
     this.hasDomOverlay = false;
+    this.domOverlayRoot = null;
     this.pendingXRRecenterFrames = 0;
     this.arEntryGraceTimer = 0;
     this.arSeenVisible = false;
@@ -1035,6 +1049,7 @@ export class GameEngine {
 
   public startMatch(): void {
     this.ensureAudioUnlocked();
+    this.focusGameplayCanvas();
     this.inputManager.consumeBuffers();
     this.inputManager.resetMenuEdges();
     this.hazards.length = 0;
@@ -1180,11 +1195,13 @@ export class GameEngine {
       0.9,
     );
     this.inputManager.rumble(0.25, 0.45, 110);
+    this.focusGameplayCanvas();
     this.emitSnapshot();
   }
 
   public cancelPlacement(): void {
     this.placement.cancelPlacement();
+    this.focusGameplayCanvas();
     this.emitSnapshot();
   }
 

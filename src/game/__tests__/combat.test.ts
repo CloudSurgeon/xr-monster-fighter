@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
-import { InputManager, applyRadialDeadzone } from '../../input/InputManager';
+import {
+  InputManager,
+  applyRadialDeadzone,
+  isPhysicalXRController,
+} from '../../input/InputManager';
 import { clampArenaScale } from '../../scene/Arena';
 import { Fighter } from '../Fighter';
 import { collectActiveDangerZones, stepCombat } from '../CombatSystem';
@@ -1756,6 +1760,372 @@ describe('D-pad gameplay & AR arbitration', () => {
         perkDraftActive: false,
       }),
     ).toEqual({ pause: true, nextSeenVisible: true });
+  });
+
+  it('rejects optical hand-tracking, gaze, and transient XR pointers and ignores XR select/squeeze attacks', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const handSource = {
+      handedness: 'right',
+      targetRayMode: 'tracked-pointer',
+      profiles: ['generic-hand-select-grasp'],
+      hand: {},
+      gamepad: makeTestPad({
+        index: 0,
+        id: '',
+        mapping: 'xr-standard',
+        axes: [0, 0, 0, 0],
+        buttons: [
+          { pressed: true, touched: true, value: 1 },
+          { pressed: true, touched: true, value: 1 },
+        ],
+      }),
+    } as unknown as XRInputSource;
+    const gazeSource = {
+      handedness: 'none',
+      targetRayMode: 'gaze',
+      profiles: ['generic-trigger'],
+      gamepad: makeTestPad({
+        index: 1,
+        id: '',
+        mapping: 'xr-standard',
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 4 }, (_, i) => ({
+          pressed: i === 0,
+          touched: i === 0,
+          value: i === 0 ? 1 : 0,
+        })),
+      }),
+    } as unknown as XRInputSource;
+    const transientSource = {
+      handedness: 'none',
+      targetRayMode: 'transient-pointer',
+      profiles: ['generic-touchscreen'],
+      gamepad: makeTestPad({
+        index: 2,
+        id: '',
+        mapping: 'xr-standard',
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 4 }, (_, i) => ({
+          pressed: i === 0,
+          touched: i === 0,
+          value: i === 0 ? 1 : 0,
+        })),
+      }),
+    } as unknown as XRInputSource;
+    const physicalController = {
+      handedness: 'right',
+      targetRayMode: 'tracked-pointer',
+      profiles: ['generic-trigger-squeeze-thumbstick'],
+      gamepad: makeTestPad({
+        index: 0,
+        id: '',
+        mapping: 'xr-standard',
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 6 }, () => ({ pressed: false, touched: false, value: 0 })),
+      }),
+    } as unknown as XRInputSource;
+
+    expect(isPhysicalXRController(handSource)).toBe(false);
+    expect(isPhysicalXRController(gazeSource)).toBe(false);
+    expect(isPhysicalXRController(transientSource)).toBe(false);
+    expect(isPhysicalXRController(physicalController)).toBe(true);
+
+    const fakeXRSession = {
+      inputSources: [handSource, gazeSource, transientSource],
+    } as unknown as XRSession;
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [],
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    try {
+      manager.notifyXRSelectStart(false);
+      manager.notifyXRSqueezeStart(false);
+      const res = manager.poll(0.016, identity, identity, false, false, fakeXRSession);
+      expect(res.gamepadConnected).toBe(false);
+      expect(res.fighterInput.lightPressed).toBe(false);
+      expect(res.fighterInput.heavyPressed).toBe(false);
+      expect(res.fighterInput.dashPressed).toBe(false);
+      expect(res.fighterInput.blockHeld).toBe(false);
+      expect(res.fighterInput.specialPressed).toBe(false);
+      expect(manager.getDiagnostics().xrInputSources).toHaveLength(3);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('rejects phantom XREAL IMU/HID nodes and 0.50 analog chatter when BT controller is turned off', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    const xrealSensorNode = makeTestPad({
+      index: 0,
+      id: 'XREAL Aura IMU Sensor',
+      mapping: '',
+      axes: [0.35, -0.42, 0.12],
+      buttons: Array.from({ length: 8 }, () => ({ pressed: false, touched: false, value: 0.52 })),
+    });
+    const xboxPad = makeTestPad({
+      index: 1,
+      id: 'Xbox Wireless Controller',
+      mapping: 'standard',
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+    });
+
+    let pads: Array<Gamepad | null> = [xrealSensorNode, xboxPad];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    try {
+      const withPad = manager.poll(0.016, identity, identity, false, false);
+      expect(withPad.gamepadConnected).toBe(true);
+      expect(manager.getDiagnostics().activeIndex).toBe(1);
+
+      // Turn off Bluetooth controller: only noisy XREAL sensor node remains
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'XREAL Aura IMU Sensor',
+          mapping: '',
+          axes: [0.68, -0.55, 0.25],
+          buttons: Array.from({ length: 8 }, () => ({ pressed: false, touched: false, value: 0.52 })),
+        }),
+      ];
+      const offRes = manager.poll(0.016, identity, identity, false, false);
+      expect(offRes.gamepadConnected).toBe(false);
+      expect(offRes.fighterInput.lightPressed).toBe(false);
+      expect(offRes.fighterInput.heavyPressed).toBe(false);
+      expect(offRes.fighterInput.dashPressed).toBe(false);
+      expect(offRes.fighterInput.blockHeld).toBe(false);
+      expect(offRes.fighterInput.specialPressed).toBe(false);
+      expect(manager.getDiagnostics().devices).toHaveLength(1);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('prunes stale eventGamepads when navigator.getGamepads() reports null after disconnect', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    (globalThis as { window?: unknown }).window = {
+      isSecureContext: true,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+
+    const cachedPad = makeTestPad({
+      index: 0,
+      id: 'Xbox Wireless Controller',
+      mapping: 'standard',
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === 0,
+        touched: i === 0,
+        value: i === 0 ? 1 : 0,
+      })),
+    });
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    try {
+      for (const cb of listeners.get('gamepadconnected') ?? []) {
+        cb({ gamepad: cachedPad });
+      }
+      // Empty array fallback accepts event-cached pad
+      const wakeRes = manager.poll(0.016, identity, identity, false, false);
+      expect(wakeRes.gamepadConnected).toBe(true);
+
+      // Live array reports [null] -> prune cached pad so button 0 does NOT stay stuck firing
+      pads = [null];
+      const prunedRes = manager.poll(0.016, identity, identity, false, false);
+      expect(prunedRes.gamepadConnected).toBe(false);
+      expect(prunedRes.fighterInput.lightPressed).toBe(false);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
+  });
+
+  it('decodes self-healing 8-axis hat D-pads, locks -1.0 trigger pairs, and merges split-node 1P gamepads', () => {
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    let pads: Array<Gamepad | null> = [];
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => pads,
+    });
+
+    const identity = new Quaternion();
+    try {
+      // 1) 8-axis controller with D-pad on axes[4]/axes[5] (standard & non-standard)
+      for (const mapping of ['standard', ''] as const) {
+        const mgr = new InputManager();
+        pads = [makeTestPad({ index: 0, id: 'Android BT Pad', mapping, axes: [0, 0, 0, 0, 0, 0, 0, 0] })];
+        mgr.poll(0.016, identity, identity, false, false);
+        pads = [makeTestPad({ index: 0, id: 'Android BT Pad', mapping, axes: [0, 0, 0, 0, 1, 0, 0, 0] })];
+        const res = mgr.poll(0.016, identity, identity, false, false);
+        expect(res.fighterInput.moveX).toBeGreaterThan(0.8);
+        expect(mgr.getDiagnostics().decodedDpad.right).toBe(true);
+        mgr.dispose();
+      }
+
+      // 2) Frame-1 wake with D-pad Down held on axes[5]=1 self-heals on release and decodes Left
+      const mgrHeal = new InputManager();
+      pads = [makeTestPad({ index: 0, id: 'Android BT Pad', mapping: '', axes: [0, 0, 0, 0, 0, 1] })];
+      const wakeDown = mgrHeal.poll(0.016, identity, identity, false, false);
+      expect(wakeDown.fighterInput.moveZ).toBeGreaterThan(0.8);
+      pads = [makeTestPad({ index: 0, id: 'Android BT Pad', mapping: '', axes: [0, 0, 0, 0, 0, 0] })];
+      mgrHeal.poll(0.016, identity, identity, false, false);
+      pads = [makeTestPad({ index: 0, id: 'Android BT Pad', mapping: '', axes: [0, 0, 0, 0, -1, 0] })];
+      const healedLeft = mgrHeal.poll(0.016, identity, identity, false, false);
+      expect(healedLeft.fighterInput.moveX).toBeLessThan(-0.8);
+      mgrHeal.dispose();
+
+      // 3) Dual -1.0/-1.0 resting triggers swept through 0.0 to +1.0 stay locked and never fire hat D-pad
+      const mgrTrig = new InputManager();
+      pads = [makeTestPad({ index: 0, id: 'Trigger Pad', mapping: '', axes: [0, 0, 0, 0, -1, -1] })];
+      mgrTrig.poll(0.016, identity, identity, false, false);
+      pads = [makeTestPad({ index: 0, id: 'Trigger Pad', mapping: '', axes: [0, 0, 0, 0, 0, 0] })];
+      mgrTrig.poll(0.016, identity, identity, false, false);
+      pads = [makeTestPad({ index: 0, id: 'Trigger Pad', mapping: '', axes: [0, 0, 0, 0, 1, 1] })];
+      const trigPull = mgrTrig.poll(0.016, identity, identity, false, false);
+      expect(Math.hypot(trigPull.fighterInput.moveX, trigPull.fighterInput.moveZ)).toBeCloseTo(0, 3);
+      mgrTrig.dispose();
+
+      // 4) Split-node BT controller merges D-pad in 1P mode, keeps P1/P2 separate in 2P Versus
+      const mgrSplit = new InputManager();
+      pads = [
+        makeTestPad({
+          index: 0,
+          id: 'Gamepad Node A',
+          mapping: 'standard',
+          axes: [0, 0, 0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({
+            pressed: i === 0,
+            touched: i === 0,
+            value: i === 0 ? 1 : 0,
+          })),
+        }),
+        makeTestPad({
+          index: 1,
+          id: 'Gamepad Node B',
+          mapping: '',
+          axes: [0, 0, 0, 0, 0, 0, -1, 0],
+          buttons: Array.from({ length: 4 }, () => ({ pressed: false, touched: false, value: 0 })),
+        }),
+      ];
+      const res1P = mgrSplit.poll(0.016, identity, identity, false, false, null, false);
+      expect(res1P.fighterInput.lightPressed).toBe(true);
+      expect(res1P.fighterInput.moveX).toBeLessThan(-0.8);
+
+      const res2P = mgrSplit.poll(0.016, identity, identity, false, false, null, true);
+      expect(res2P.fighterInput.moveX).toBeCloseTo(0, 3);
+      expect(res2P.player2Input.moveX).toBeLessThan(-0.8);
+      mgrSplit.dispose();
+    } finally {
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it('holds sub-frame DPadRight keydown+keyup pulse for 55ms and ignores empty-code Numpad key 0 (#96)', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origNavGet = Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads');
+    (globalThis as { window?: unknown }).window = {
+      isSecureContext: true,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+    };
+    Object.defineProperty(globalThis.navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [],
+    });
+
+    const emit = (type: string, ev: { key: string; code: string; keyCode: number }) => {
+      for (const cb of listeners.get(type) ?? []) {
+        cb({ ...ev, repeat: false, target: null, preventDefault: () => undefined });
+      }
+    };
+
+    const manager = new InputManager();
+    const identity = new Quaternion();
+    try {
+      // Sub-frame DPadRight keydown + keyup before poll() still delivers rightward movement
+      emit('keydown', { key: 'DPadRight', code: 'DPadRight', keyCode: 22 });
+      emit('keyup', { key: 'DPadRight', code: 'DPadRight', keyCode: 22 });
+      const pulseRes = manager.poll(0.016, identity, identity, false, false);
+      expect(pulseRes.fighterInput.moveX).toBeGreaterThan(0.8);
+
+      // Once 55ms pulse expires, movement clears
+      const clearedRes = manager.poll(0.06, identity, identity, false, false);
+      expect(Math.hypot(clearedRes.fighterInput.moveX, clearedRes.fighterInput.moveZ)).toBeCloseTo(0, 3);
+
+      // Empty code with key='0' and keyCode=96 (Android soft keyboard Numpad 0) must NOT fire lightPressed
+      emit('keydown', { key: '0', code: '', keyCode: 96 });
+      const numpadRes = manager.poll(0.016, identity, identity, false, false);
+      expect(numpadRes.fighterInput.lightPressed).toBe(false);
+    } finally {
+      manager.dispose();
+      if (origNavGet) {
+        Object.defineProperty(globalThis.navigator, 'getGamepads', origNavGet);
+      } else {
+        delete (globalThis.navigator as { getGamepads?: unknown }).getGamepads;
+      }
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
   });
 });
 
